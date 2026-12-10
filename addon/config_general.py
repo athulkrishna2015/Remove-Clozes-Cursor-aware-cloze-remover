@@ -22,6 +22,14 @@ def create_general_tab(dialog) -> QWidget:
     dialog.mathjax_cb.setChecked(dialog.config.get("process_clozes_inside_mathjax", True))
     layout.addWidget(dialog.mathjax_cb)
 
+    # Browser context menus
+    dialog.browser_menu_cb = QCheckBox(
+        "Show \"Remove Clozes by Number\" in card browser right-click menus "
+        "(selected cards, tags and decks)"
+    )
+    dialog.browser_menu_cb.setChecked(dialog.config.get("browser_context_menu", True))
+    layout.addWidget(dialog.browser_menu_cb)
+
     # Backend mode
     backend_layout = QHBoxLayout()
     backend_layout.addWidget(QLabel("Backend mode:"))

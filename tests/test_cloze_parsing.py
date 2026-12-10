@@ -55,8 +55,11 @@ def load_addon_module(config: dict | None = None):
 
     qt.QAction = DummyAction
     utils.tooltip = lambda *_args, **_kwargs: None
+    utils.showInfo = lambda *_args, **_kwargs: None
     gui_hooks.editor_did_init_buttons = []
     gui_hooks.webview_will_set_content = []
+    gui_hooks.browser_will_show_context_menu = []
+    gui_hooks.browser_sidebar_will_show_context_menu = []
     aqt.mw = types.SimpleNamespace(addonManager=DummyAddonManager(config or {}))
 
     sys.modules["aqt"] = aqt
@@ -85,6 +88,10 @@ class ClozeParsingTests(unittest.TestCase):
         self.assertIsNotNone(mod)
         self.assertEqual(len(sys.modules["aqt.gui_hooks"].editor_did_init_buttons), 1)
         self.assertEqual(len(sys.modules["aqt.gui_hooks"].webview_will_set_content), 1)
+        self.assertEqual(len(sys.modules["aqt.gui_hooks"].browser_will_show_context_menu), 1)
+        self.assertEqual(
+            len(sys.modules["aqt.gui_hooks"].browser_sidebar_will_show_context_menu), 1
+        )
 
     def test_default_hotkey(self):
         mod = load_addon_module()

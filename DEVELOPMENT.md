@@ -18,6 +18,9 @@ This repository contains the source code for the **Remove Clozes (Cursor-aware c
   - `web/`: JavaScript files (`editor.js`) injected into Anki editor.
   - `__init__.py`: Add-on entry point, hooks into Anki.
   - `backend.py`: Safe backend mode flow (selection-only Python rewrite).
+  - `cloze_text.py`: Pure-Python cloze parsing/removal by cloze number (no Anki imports; used for bulk browser operations).
+  - `browser_actions.py`: Card-browser context-menu hooks (selected cards, selected sidebar tags/decks), note resolution, scanning and applying bulk removal.
+  - `browser_cloze_dialog.py`: "Remove Clozes by Number" selection dialog (checkboxes per cloze number found in scope).
   - `config.py`: Configuration UI logic (General and Support tabs).
   - `config.md`: Config key reference for AnkiWeb.
   - `manifest.json`: Anki add-on metadata.
@@ -66,6 +69,7 @@ Use this when validating fixes that touch selection handling or MathJax:
 - Cursor-only removal still uses JS and preserves behavior.
 - If testing in review with EFDRC, ensure the hotkey still works there.
 - **MathJax `<`/`>` escaping**: In a field containing MathJax with `<` or `>` (e.g., `\langle`, `x < y`), remove a cloze (even outside the MathJax). Verify that `<` and `>` inside MathJax are **not** replaced with `&lt;` / `&gt;`.
+- **Browser bulk removal**: In the card browser, select cards containing `{{c1::…}} {{c2::…}}`, right-click → **Remove Clozes by Number…**, remove only `c2`, and confirm: text kept, `c1` markup untouched, one undo step. Repeat from the sidebar by right-clicking a tag and a deck (check that sub-tags/sub-decks are included, matching a sidebar click). Verify removed-cloze cards show up as empty cards (Cards → Empty Cards), as with manual edits.
 
 ### 4. Building and Releasing
 To build locally:

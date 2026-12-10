@@ -20,4 +20,8 @@
 
 Legacy keys `safe_backend_mode` and `safe_backend_auto_mode` are still respected if `backend_mode` is not set.
 
+### `browser_context_menu`
+
+(boolean): Show "Remove Clozes by Number..." in the card browser's right-click context menus — for selected cards, and for selected tags/decks in the browser sidebar. The entry scans the notes in scope and lets you tick single or multiple cloze numbers (e.g. only `c2`) to remove from all of them. Default: `true`
+
 ---

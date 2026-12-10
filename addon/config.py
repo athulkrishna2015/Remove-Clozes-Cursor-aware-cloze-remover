@@ -75,6 +75,7 @@ class ConfigDialog(QDialog):
         self.config["strip_pasted_clozes_in_non_cloze_fields"] = self.strip_cb.isChecked()
         self.config["process_clozes_inside_mathjax"] = self.mathjax_cb.isChecked()
         self.config["backend_mode"] = self.backend_mode_combo.currentData()
+        self.config["browser_context_menu"] = self.browser_menu_cb.isChecked()
         self.config["donated"] = self.donated_cb.isChecked()
         self.config.pop("safe_backend_mode", None)
         self.config.pop("safe_backend_auto_mode", None)

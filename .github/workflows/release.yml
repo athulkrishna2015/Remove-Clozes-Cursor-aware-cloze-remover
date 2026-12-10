@@ -1,0 +1,150 @@
+name: Release
+
+# Publishing a GitHub release builds the add-on from its tag, attaches the
+# package to the release, then updates the existing AnkiWeb listing.
+#
+# Required repository Actions secrets:
+#   ANKIWEB_USERNAME - login email from /portable/anki/ankiweb-api/.env
+#   ANKIWEB_PASSWORD - AnkiWeb password from that file
+#
+# Release creation is deliberately separated from AnkiWeb publication:
+# publishing a draft triggers `release: published`, but pushing a tag does
+# not. A failed test/build therefore cannot update the public AnkiWeb listing.
+# To rehearse without publishing, use workflow_dispatch with dry_run=true.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to rebuild (e.g. v2.10.0); branches are allowed only for dry runs."
+        required: true
+        type: string
+      dry_run:
+        description: "Test and build only; skip GitHub Release and AnkiWeb uploads."
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-test-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve and validate ref
+        id: ref
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          ref="${EVENT_TAG:-$INPUT_TAG}"
+          if [ -z "$ref" ]; then
+            echo "::error::No tag supplied." >&2
+            exit 1
+          fi
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${ref}" >/dev/null 2>&1; then
+            is_tag=true
+          elif [ "$DRY_RUN" = "true" ] && gh api "repos/${GITHUB_REPOSITORY}/branches/${ref}" >/dev/null 2>&1; then
+            is_tag=false
+            echo "::notice::'$ref' is a branch; dry-run only."
+          else
+            echo "::error::'$ref' is not a tag (or a dry-run branch) in this repository." >&2
+            exit 1
+          fi
+          if [ "$is_tag" = "true" ] && ! gh release view "$ref" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            if [ "$DRY_RUN" != "true" ]; then
+              echo "::error::No GitHub release exists for '$ref'. Create a draft release first." >&2
+              exit 1
+            fi
+            echo "::warning::No release exists for '$ref'; dry run skips publishing."
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "is_tag=$is_tag" >> "$GITHUB_OUTPUT"
+          echo "dry_run=$DRY_RUN" >> "$GITHUB_OUTPUT"
+
+      - name: Check out ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.ref.outputs.ref }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Derive version
+        id: version
+        env:
+          REF: ${{ steps.ref.outputs.ref }}
+          IS_TAG: ${{ steps.ref.outputs.is_tag }}
+        run: |
+          set -euo pipefail
+          if [ "$IS_TAG" = "true" ]; then
+            version="${REF#v}"
+            if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Tag '$REF' must be v<major>.<minor>.<patch>." >&2
+              exit 1
+            fi
+          else
+            version=$(cat addon/VERSION)
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Building version $version from $REF"
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Build .ankiaddon
+        id: build
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          python make_ankiaddon.py "$VERSION"
+          asset=$(find . -maxdepth 1 -type f -name 'Remove_Clozes_v*.ankiaddon' -print -quit)
+          if [ -z "$asset" ]; then
+            echo "::error::Build did not produce a Remove_Clozes .ankiaddon." >&2
+            exit 1
+          fi
+          echo "asset=${asset#./}" >> "$GITHUB_OUTPUT"
+          echo "Built $asset"
+
+      - name: Check AnkiWeb description size
+        run: |
+          size=$(wc -c < README.md)
+          echo "README.md: $size bytes (AnkiWeb limit 65535)"
+          if [ "$size" -gt 65535 ]; then
+            echo "::error::README.md exceeds AnkiWeb's 65535-byte description limit." >&2
+            exit 1
+          fi
+
+      - name: Attach package to GitHub release
+        if: steps.ref.outputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.ref.outputs.ref }}
+          VERSION: ${{ steps.version.outputs.version }}
+          ASSET: ${{ steps.build.outputs.asset }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" "$ASSET" --clobber
+
+      - name: Upload package to AnkiWeb
+        if: steps.ref.outputs.dry_run != 'true'
+        uses: athulkrishna2015/ankiweb-api@v1
+        with:
+          username: ${{ secrets.ANKIWEB_USERNAME }}
+          password: ${{ secrets.ANKIWEB_PASSWORD }}
+          addon-id: 232855722
+          title: Remove Clozes — Cursor‑aware cloze remover
+          tags: Cloze Editor Utility
+          support-page: https://github.com/athulkrishna2015/Remove-Clozes-Cursor-aware-cloze-remover
+          branches: 2.1.28-26.09.4+
+          description-file: README.md
+          addon-files: ${{ steps.build.outputs.asset }}
