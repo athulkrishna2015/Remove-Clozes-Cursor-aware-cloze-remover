@@ -39,10 +39,12 @@ from aqt.gui_hooks import editor_did_init_buttons, webview_will_set_content
 
 try:
     from aqt.gui_hooks import (
+        browser_menus_did_init,
         browser_sidebar_will_show_context_menu,
         browser_will_show_context_menu,
     )
-except ImportError:  # older Anki without the browser context-menu hooks
+except ImportError:  # older Anki without the browser menu hooks
+    browser_menus_did_init = None  # type: ignore
     browser_sidebar_will_show_context_menu = None  # type: ignore
     browser_will_show_context_menu = None  # type: ignore
 
@@ -54,6 +56,7 @@ from .backend import (
 from .browser_actions import (
     on_browser_context_menu,
     on_sidebar_context_menu,
+    setup_browser_menus,
 )
 from . import logger
 
@@ -251,6 +254,8 @@ def add_remove_clozes_button(buttons: List[str], editor: "Editor"):
 mw.addonManager.setWebExports(__name__, r"web.*")  # type: ignore
 editor_did_init_buttons.append(add_remove_clozes_button)  # type: ignore
 webview_will_set_content.append(inject_editor_script)
+if browser_menus_did_init is not None:
+    browser_menus_did_init.append(setup_browser_menus)  # type: ignore
 if browser_will_show_context_menu is not None:
     browser_will_show_context_menu.append(on_browser_context_menu)  # type: ignore
 if browser_sidebar_will_show_context_menu is not None:

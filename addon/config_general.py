@@ -24,8 +24,8 @@ def create_general_tab(dialog) -> QWidget:
 
     # Browser context menus
     dialog.browser_menu_cb = QCheckBox(
-        "Show \"Remove Clozes by Number\" in card browser right-click menus "
-        "(selected cards, tags and decks)"
+        "Show cloze-removal actions in card browser menus "
+        "(by number, and automatic per selected card)"
     )
     dialog.browser_menu_cb.setChecked(dialog.config.get("browser_context_menu", True))
     layout.addWidget(dialog.browser_menu_cb)

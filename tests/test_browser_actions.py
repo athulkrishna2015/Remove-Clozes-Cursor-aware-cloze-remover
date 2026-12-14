@@ -24,6 +24,10 @@ def load_browser_actions_module(config=None):
     sys.modules["aqt"] = aqt
     sys.modules["aqt.utils"] = utils
 
+    qt = types.ModuleType("aqt.qt")
+    qt.QAction = FakeQAction
+    sys.modules["aqt.qt"] = qt
+
     addon_dir = Path(__file__).resolve().parents[1] / "addon"
     module_path = addon_dir / "browser_actions.py"
     module_name = "browser_actions_module_under_test"
@@ -44,25 +48,31 @@ def load_browser_actions_module(config=None):
 
 
 class FakeNote:
-    def __init__(self, nid, fields):
+    def __init__(self, nid, fields, mid=1):
         self.id = nid
         self.nid = nid
+        self.mid = mid
         self.fields = list(fields)
 
 
 class FakeCol:
     def __init__(self, notes=None, cards=None, search_results=None):
         self.notes = dict(notes or {})
-        self.cards = dict(cards or {})  # cid -> nid
+        self.cards = dict(cards or {})  # cid -> nid or (nid, ord)
         self.search_results = dict(search_results or {})
         self.queries = []
         self.saved = []
+        # Default: a cloze note type (field ord 0 uses the cloze: filter).
+        self.models = types.SimpleNamespace(cloze_fields=lambda mid: [0])
 
     def get_note(self, nid):
         return self.notes[nid]
 
     def get_card(self, cid):
-        return types.SimpleNamespace(nid=self.cards[cid])
+        value = self.cards[cid]
+        if isinstance(value, tuple):
+            return types.SimpleNamespace(nid=value[0], ord=value[1])
+        return types.SimpleNamespace(nid=value, ord=0)
 
     def build_search_string(self, node):
         return node if isinstance(node, str) else node.query
@@ -76,8 +86,50 @@ class FakeCol:
 
 
 class FakeAction:
-    def __init__(self):
+    def __init__(self, text=None):
         self.enabled = None
+        self._text = text
+        self._data = None
+
+    def setEnabled(self, enabled):
+        self.enabled = enabled
+
+    def text(self):
+        return self._text
+
+    def data(self):
+        return self._data
+
+    def setData(self, value):
+        self._data = value
+
+
+class _FakeSignal:
+    def __init__(self):
+        self.callbacks = []
+
+    def connect(self, callback):
+        self.callbacks.append(callback)
+
+
+class FakeQAction:
+    """Stand-in for aqt.qt.QAction (created via QAction(text, parent))."""
+
+    def __init__(self, text, parent=None):
+        self._text = text
+        self._parent = parent
+        self._data = None
+        self.enabled = None
+        self.triggered = _FakeSignal()
+
+    def text(self):
+        return self._text
+
+    def data(self):
+        return self._data
+
+    def setData(self, value):
+        self._data = value
 
     def setEnabled(self, enabled):
         self.enabled = enabled
@@ -85,16 +137,25 @@ class FakeAction:
 
 class FakeMenu:
     def __init__(self):
-        self.actions = []  # (text, callable, FakeAction)
+        self.added = []  # (text-or-action, callable, action) added via addAction
+        self._qactions = []
         self.separators = 0
 
     def addSeparator(self):
         self.separators += 1
 
+    def actions(self):
+        return list(self._qactions)
+
     def addAction(self, text, fn=None):
-        action = FakeAction()
-        self.actions.append((text, fn, action))
-        return action
+        if isinstance(text, str):
+            action = FakeAction(text)
+            self._qactions.append(action)
+            self.added.append((text, fn, action))
+            return action
+        self._qactions.append(text)
+        self.added.append((text, fn, text))
+        return text
 
 
 class FakeItem:
@@ -215,18 +276,40 @@ class BrowserActionsTests(unittest.TestCase):
 
         self.mod.on_browser_context_menu(browser, menu)
 
-        self.assertEqual(len(menu.actions), 1)
-        text, fn, action = menu.actions[0]
+        self.assertEqual(len(menu.added), 2)
+        text, fn, action = menu.added[0]
         self.assertEqual(text, "Remove Clozes by Number...")
         self.assertTrue(action.enabled)
         fn()  # trigger with fresh selection; dialog cancelled
         self.assertEqual(dialog.calls[0]["total_notes"], 2)  # deduplicated
+        # The automatic per-selected-card action sits next to it; this fake
+        # browser has no selected_cards(), so it is disabled.
+        auto_text, _auto_fn, auto_action = menu.added[1]
+        self.assertEqual(
+            auto_text, "Remove Corresponding Clozes from Selected Cards"
+        )
+        self.assertFalse(auto_action.enabled)
 
     def test_browser_menu_disabled_without_selection(self):
         browser = types.SimpleNamespace(selected_notes=lambda: [])
         menu = FakeMenu()
         self.mod.on_browser_context_menu(browser, menu)
-        self.assertFalse(menu.actions[0][2].enabled)
+        self.assertEqual(len(menu.added), 2)
+        for _text, _fn, action in menu.added:
+            self.assertFalse(action.enabled)
+
+    def test_browser_menu_dedupes_copied_menu_bar_actions(self):
+        menu = FakeMenu()
+        for marker in (
+            self.mod._MENU_ACTION_DATA,
+            self.mod._AUTO_MENU_ACTION_DATA,
+        ):
+            copied = FakeAction("copied")
+            copied.setData(marker)
+            menu._qactions.append(copied)
+        browser = types.SimpleNamespace(selected_notes=lambda: [1])
+        self.mod.on_browser_context_menu(browser, menu)
+        self.assertEqual(menu.added, [])
 
     def test_browser_menu_hidden_when_config_disabled(self):
         mod, _state = load_browser_actions_module({"browser_context_menu": False})
@@ -234,12 +317,164 @@ class BrowserActionsTests(unittest.TestCase):
         mod.on_browser_context_menu(
             types.SimpleNamespace(selected_notes=lambda: [1]), menu
         )
-        self.assertEqual(menu.actions, [])
+        self.assertEqual(menu.added, [])
 
     def test_selected_browser_note_ids_falls_back_to_cards(self):
         col = FakeCol(cards={101: 7, 102: 7, 103: 8})
         browser = types.SimpleNamespace(selected_cards=lambda: [101, 102, 103])
         self.assertEqual(self.mod._selected_browser_note_ids(browser, col), [7, 8])
+
+    # -- automatic removal for selected cards --------------------------------
+
+    def _corresponding_col(self, notes, cards):
+        col = FakeCol(notes=notes, cards=cards)
+        self.mod.mw.col = col
+        calls = {"checkpoint": [], "reset": 0}
+        self.mod.mw.checkpoint = lambda name: calls["checkpoint"].append(name)
+        self.mod.mw.reset = lambda *a, **k: calls.__setitem__(
+            "reset", calls["reset"] + 1
+        )
+        return col, calls
+
+    def test_corresponding_cloze_removed_per_selected_card_only(self):
+        # User's example: c1 card of note 1 and c2 card of note 2 selected.
+        col, calls = self._corresponding_col(
+            {
+                1: FakeNote(1, ["{{c1::a}} {{c2::b}}"]),
+                2: FakeNote(2, ["{{c1::x}} {{c2::y}}"]),
+            },
+            cards={101: (1, 0), 102: (2, 1)},  # ord 0 -> c1, ord 1 -> c2
+        )
+        result = self.mod.start_remove_corresponding_clozes_for_cards(
+            object(), [101, 102], col=col
+        )
+        self.assertTrue(result)
+        self.assertEqual(col.notes[1].fields, ["a {{c2::b}}"])  # only c1 gone
+        self.assertEqual(col.notes[2].fields, ["{{c1::x}} y"])  # only c2 gone
+        self.assertEqual(calls["checkpoint"], ["Remove Corresponding Clozes"])
+        self.assertEqual(calls["reset"], 1)
+        self.assertTrue(
+            any("2 selected card(s)" in t for t in self.state["tooltips"])
+        )
+
+    def test_corresponding_both_cards_of_one_note_removes_both_numbers(self):
+        col, _calls = self._corresponding_col(
+            {
+                1: FakeNote(1, ["{{c1::a}} {{c2::b}} {{c3::c}}"]),
+                2: FakeNote(2, ["{{c1::x}}"]),
+            },
+            cards={101: (1, 0), 102: (1, 2)},  # c1 and c3 cards of note 1
+        )
+        result = self.mod.start_remove_corresponding_clozes_for_cards(
+            object(), [101, 102], col=col
+        )
+        self.assertTrue(result)
+        self.assertEqual(col.notes[1].fields, ["a {{c2::b}} c"])
+        self.assertEqual(col.notes[2].fields, ["{{c1::x}}"])  # untouched
+
+    def test_corresponding_nonconsecutive_cloze_number(self):
+        col, _calls = self._corresponding_col(
+            {1: FakeNote(1, ["{{c2::b}} {{c5::e}}"])},
+            cards={105: (1, 4)},  # ord 4 -> c5
+        )
+        result = self.mod.start_remove_corresponding_clozes_for_cards(
+            object(), [105], col=col
+        )
+        self.assertTrue(result)
+        self.assertEqual(col.notes[1].fields, ["{{c2::b}} e"])
+
+    def test_corresponding_skips_non_cloze_and_stale_cards(self):
+        col, _calls = self._corresponding_col(
+            {
+                1: FakeNote(1, ["{{c2::b}}"]),  # c1 card is stale (no c1)
+                2: FakeNote(2, ["{{c1::x}} {{c2::y}}"], mid=99),
+            },
+            cards={101: (1, 0), 102: (2, 1), 103: (2, 0)},
+        )
+        col.models.cloze_fields = lambda mid: [] if mid == 99 else [0]
+        result = self.mod.start_remove_corresponding_clozes_for_cards(
+            object(), [101, 102, 103], col=col
+        )
+        self.assertFalse(result)
+        self.assertEqual(col.notes[1].fields, ["{{c2::b}}"])
+        self.assertEqual(col.notes[2].fields, ["{{c1::x}} {{c2::y}}"])
+        self.assertTrue(
+            any("None of the selected cards" in t for t in self.state["tooltips"])
+        )
+
+    def test_corresponding_mixed_selection_reports_skipped(self):
+        col, _calls = self._corresponding_col(
+            {
+                1: FakeNote(1, ["{{c1::a}} {{c2::b}}"]),
+                2: FakeNote(2, ["{{c2::only}}"]),
+            },
+            cards={101: (1, 0), 102: (2, 0)},  # 102 is a stale c1 card
+        )
+        result = self.mod.start_remove_corresponding_clozes_for_cards(
+            object(), [101, 102], col=col
+        )
+        self.assertTrue(result)
+        self.assertEqual(col.notes[1].fields, ["a {{c2::b}}"])
+        self.assertEqual(col.notes[2].fields, ["{{c2::only}}"])
+        self.assertTrue(
+            any("Skipped 1 selected card(s)" in t for t in self.state["tooltips"])
+        )
+
+    def test_corresponding_targets_mapping(self):
+        col = FakeCol(
+            notes={
+                1: FakeNote(1, ["{{c1::a}} {{c2::b}}"]),
+                2: FakeNote(2, ["{{c1::x}} {{c2::y}}"]),
+            },
+            cards={101: (1, 0), 102: (2, 1), 103: (1, 1)},
+        )
+        mapping, skipped = self.mod._cloze_targets_for_card_ids(
+            col, [101, 102, 103]
+        )
+        self.assertEqual(mapping, {1: {1, 2}, 2: {2}})
+        self.assertEqual(skipped, 0)
+
+    def test_start_for_selected_cards_notes_mode_tooltip(self):
+        browser = types.SimpleNamespace(
+            table=types.SimpleNamespace(is_notes_mode=lambda: True),
+            selected_cards=lambda: [101],
+        )
+        self.assertFalse(self.mod._start_for_selected_cards(browser))
+        self.assertTrue(
+            any("Cards mode" in t for t in self.state["tooltips"])
+        )
+
+    def test_setup_browser_menus_adds_both_actions_idempotently(self):
+        col, _calls = self._corresponding_col(
+            {1: FakeNote(1, ["{{c1::a}} {{c2::b}}"])},
+            cards={101: (1, 0)},
+        )
+        cards_menu = FakeMenu()
+        notes_menu = FakeMenu()
+        browser = types.SimpleNamespace(
+            form=types.SimpleNamespace(
+                menu_Cards=cards_menu, menu_Notes=notes_menu
+            ),
+            selected_cards=lambda: [101],
+        )
+        self.mod.setup_browser_menus(browser)
+        self.mod.setup_browser_menus(browser)  # second call is a no-op
+
+        for menu in (cards_menu, notes_menu):
+            texts = [text.text() for text, _fn, _a in menu.added]
+            self.assertEqual(
+                texts,
+                [
+                    "Remove Clozes by Number...",
+                    "Remove Corresponding Clozes from Selected Cards",
+                ],
+            )
+            self.assertEqual(menu.separators, 1)
+
+        # Triggering the automatic action from the menu bar removes only c1.
+        auto_action = cards_menu.added[1][0]
+        auto_action.triggered.callbacks[0]()
+        self.assertEqual(col.notes[1].fields, ["a {{c2::b}}"])
 
     def test_sidebar_menu_for_selected_tags_resolves_search_nodes(self):
         node1 = types.SimpleNamespace(query='tag:"parent"')
@@ -257,8 +492,8 @@ class BrowserActionsTests(unittest.TestCase):
 
         self.mod.on_sidebar_context_menu(sidebar, menu, tag1, object())
 
-        self.assertEqual(len(menu.actions), 1)
-        menu.actions[0][1]()  # trigger; dialog cancelled
+        self.assertEqual(len(menu.added), 1)
+        menu.added[0][1]()  # trigger; dialog cancelled
         self.assertEqual(col.queries, ['(tag:"parent") OR (tag:"other")'])
         self.assertEqual(dialog.calls[0]["total_notes"], 2)
         self.assertIn("Tag(s): parent, other", dialog.calls[0]["scope_label"])
@@ -267,7 +502,7 @@ class BrowserActionsTests(unittest.TestCase):
         item = FakeItem("NOTETYPE", "Basic")
         menu = FakeMenu()
         self.mod.on_sidebar_context_menu(FakeSidebar([item]), menu, item, object())
-        self.assertEqual(menu.actions, [])
+        self.assertEqual(menu.added, [])
 
     def test_sidebar_note_ids_fallback_search_string(self):
         col = FakeCol()

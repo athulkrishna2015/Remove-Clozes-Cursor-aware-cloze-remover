@@ -1,17 +1,19 @@
 # -*- coding: utf-8 -*-
-"""Card-browser context-menu actions: remove clozes by cloze number.
+"""Card-browser actions: remove clozes by cloze number.
 
-Two entry points share one flow (scan -> pick numbers -> remove):
+Two flows share the actual text rewriting in :mod:`cloze_text`:
 
-- Right-clicking selected cards/notes in the browser table
-  (``browser_will_show_context_menu``).
-- Right-clicking selected tags or decks in the browser sidebar
-  (``browser_sidebar_will_show_context_menu``), which applies to every
-  note matching the selected tag(s)/deck(s), sub-tags/sub-decks included
-  (the same semantics as clicking the item in the sidebar).
-
-The actual text rewriting lives in :mod:`cloze_text`; this module only
-resolves which notes are in scope and drives the dialog/progress UI.
+- Pick numbers in a dialog (scan -> tick cloze numbers -> remove those
+  numbers from every note in scope): right-clicking selected cards/notes
+  in the browser table (``browser_will_show_context_menu``), the browser's
+  Cards/Notes menus (``browser_menus_did_init``), or right-clicking
+  selected tags/decks in the browser sidebar
+  (``browser_sidebar_will_show_context_menu``; sub-tags/sub-decks included,
+  as with a sidebar click).
+- Automatic per-selected-card removal (no dialog): each selected card
+  removes only its own corresponding cloze number from its own note, so
+  selecting the ``c1`` card of one note and the ``c2`` card of another
+  removes ``c1`` from the first note and ``c2`` from the second only.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from .cloze_text import count_clozes_in_fields, remove_cloze_numbers_from_fields
 
 MODULE_ADDON = __name__.split(".")[0]
 MENU_ACTION_TEXT = "Remove Clozes by Number..."
+AUTO_MENU_ACTION_TEXT = "Remove Corresponding Clozes from Selected Cards"
 _PROGRESS_THRESHOLD = 200
 
 
@@ -174,6 +177,37 @@ def _selected_browser_note_ids(browser, col=None) -> List:
     return []
 
 
+def _selected_browser_card_ids(browser) -> List:
+    """Card ids for the browser's current selection (not deduplicated away
+    per card: two cards of one note are distinct selections here)."""
+    for name in ("selected_cards", "selectedCards"):
+        method = getattr(browser, name, None)
+        if callable(method):
+            try:
+                return list(method() or [])
+            except Exception:
+                continue
+    table = getattr(browser, "table", None)
+    method = getattr(table, "get_selected_card_ids", None) if table else None
+    if callable(method):
+        try:
+            return list(method() or [])
+        except Exception:
+            return []
+    return []
+
+
+def _browser_is_notes_mode(browser) -> bool:
+    table = getattr(browser, "table", None)
+    method = getattr(table, "is_notes_mode", None)
+    if callable(method):
+        try:
+            return bool(method())
+        except Exception:
+            pass
+    return False
+
+
 def _item_type_name(item) -> str:
     item_type = getattr(item, "item_type", None)
     name = getattr(item_type, "name", None)
@@ -257,17 +291,19 @@ def _scan_note_ids(
     return occurrences, notes_per_number, notes_with_clozes
 
 
-def _collect_changed_notes(
+def _collect_changed_notes_for_mapping(
     col,
-    nids: Sequence,
-    target_numbers: Iterable[int],
+    targets_by_nid: dict,
     progress: Optional[_Progress] = None,
-) -> Tuple[List, Counter]:
-    """Load notes and rewrite fields; notes are modified but not yet saved."""
-    targets = {int(num) for num in target_numbers}
+) -> Tuple[List, Counter, dict]:
+    """Rewrite each note with its own target numbers (not yet saved).
+
+    Returns ``(changed_notes, removed_total, removed_by_nid)``.
+    """
     changed_notes: List = []
     removed_total: Counter = Counter()
-    for index, nid in enumerate(nids, start=1):
+    removed_by_nid: dict = {}
+    for index, (nid, targets) in enumerate(targets_by_nid.items(), start=1):
         if progress is not None:
             progress.update(index)
         note = _get_note(col, nid)
@@ -280,13 +316,102 @@ def _collect_changed_notes(
                 note.fields[field_index] = value
             changed_notes.append(note)
             removed_total.update(removed)
+            removed_by_nid[nid] = removed
+    return changed_notes, removed_total, removed_by_nid
+
+
+def _collect_changed_notes(
+    col,
+    nids: Sequence,
+    target_numbers: Iterable[int],
+    progress: Optional[_Progress] = None,
+) -> Tuple[List, Counter]:
+    """Load notes and rewrite fields; notes are modified but not yet saved."""
+    targets = {int(num) for num in target_numbers}
+    mapping = {nid: targets for nid in _dedupe(nids)}
+    changed_notes, removed_total, _removed_by_nid = (
+        _collect_changed_notes_for_mapping(col, mapping, progress)
+    )
     return changed_notes, removed_total
+
+
+def _is_cloze_note_type(col, note) -> bool:
+    models = getattr(col, "models", None)
+    cloze_fields = getattr(models, "cloze_fields", None)
+    if not callable(cloze_fields):
+        return False
+    try:
+        return bool(cloze_fields(note.mid))
+    except Exception:
+        return False
+
+
+def _cloze_targets_for_card_ids(col, card_ids: Iterable) -> Tuple[dict, int]:
+    """Map each selected card to its corresponding cloze number, per note.
+
+    A cloze card's ``ord`` is ``cloze_number - 1`` (verified for single-
+    and multi-template cloze models). The candidate is only accepted when
+    the note is a cloze note type *and* that number actually occurs in the
+    note, so a non-cloze or stale/empty card can never remove the wrong
+    deletion. Returns ``(targets_by_nid, skipped_card_count)``.
+    """
+    targets_by_nid: dict = {}
+    present_by_nid: dict = {}
+    skipped = 0
+    for cid in card_ids:
+        card = _get_card(col, cid)
+        nid = getattr(card, "nid", None)
+        if nid is None:
+            nid = getattr(card, "note_id", None)
+        if card is None or nid is None:
+            skipped += 1
+            continue
+
+        note = _get_note(col, nid)
+        if note is None or not _is_cloze_note_type(col, note):
+            skipped += 1
+            continue
+
+        if nid not in present_by_nid:
+            present_by_nid[nid] = set(
+                count_clozes_in_fields(list(getattr(note, "fields", []) or []))
+            )
+
+        ord_value = getattr(card, "ord", None)
+        if not isinstance(ord_value, int) or isinstance(ord_value, bool) or ord_value < 0:
+            skipped += 1
+            continue
+        cloze_num = ord_value + 1
+        if cloze_num not in present_by_nid[nid]:
+            skipped += 1
+            continue
+
+        targets_by_nid.setdefault(nid, set()).add(cloze_num)
+    return targets_by_nid, skipped
 
 
 def _default_dialog_factory(parent, **kwargs):
     from .browser_cloze_dialog import show_remove_clozes_dialog
 
     return show_remove_clozes_dialog(parent, **kwargs)
+
+
+def _checkpoint_save_and_reset(col, changed_notes: Sequence, label: str) -> None:
+    """Checkpoint, save the batch as one undo step, and refresh the UI.
+
+    Raises on save failure; the caller reports it. Refresh errors are
+    swallowed (the save already succeeded).
+    """
+    checkpoint = getattr(mw, "checkpoint", None)
+    if callable(checkpoint):
+        checkpoint(label)
+    _save_notes(col, changed_notes)
+    reset = getattr(mw, "reset", None)
+    if callable(reset):
+        try:
+            reset()
+        except Exception:
+            pass
 
 
 def start_remove_clozes_for_notes(
@@ -365,21 +490,11 @@ def start_remove_clozes_for_notes(
         return False
 
     try:
-        checkpoint = getattr(mw, "checkpoint", None)
-        if callable(checkpoint):
-            checkpoint("Remove Clozes by Number")
-        _save_notes(col, changed_notes)
+        _checkpoint_save_and_reset(col, changed_notes, "Remove Clozes by Number")
     except Exception as error:
         logger.log(f"Failed to save notes after cloze removal: {error}")
         showInfo(f"Could not save the updated notes:\n{error}", parent=parent)
         return False
-
-    reset = getattr(mw, "reset", None)
-    if callable(reset):
-        try:
-            reset()
-        except Exception:
-            pass
 
     removed_occurrences = sum(removed_counts.values())
     numbers_label = ", ".join(f"c{num}" for num in sorted(removed_counts))
@@ -394,30 +509,254 @@ def start_remove_clozes_for_notes(
     return True
 
 
-# -- context-menu hooks ----------------------------------------------------------
+def start_remove_corresponding_clozes_for_cards(
+    parent,
+    card_ids: Iterable,
+    *,
+    col=None,
+) -> bool:
+    """Automatically remove only each selected card's own cloze number.
+
+    No dialog: selecting the ``c1`` card of one note and the ``c2`` card
+    of another removes ``c1`` from the first note and ``c2`` from the
+    second only — other cloze numbers in those notes are untouched.
+    Cards that are not cloze cards (or whose cloze no longer exists in
+    their note) are skipped.
+    """
+    card_ids = list(card_ids or [])
+    if not card_ids:
+        tooltip("Select at least one card first.")
+        return False
+
+    col = col if col is not None else getattr(mw, "col", None)
+    if col is None:
+        showInfo("No collection is loaded.", parent=parent)
+        return False
+
+    try:
+        targets_by_nid, skipped = _cloze_targets_for_card_ids(col, card_ids)
+    except Exception as error:
+        logger.log(f"Failed to resolve cloze numbers of selected cards: {error}")
+        showInfo(f"Could not resolve the selected cards:\n{error}", parent=parent)
+        return False
+
+    if not targets_by_nid:
+        logger.log(
+            f"Corresponding-cloze removal: no cloze cards among "
+            f"{len(card_ids)} selected card(s) ({skipped} skipped)."
+        )
+        tooltip(
+            "None of the selected cards is a cloze card whose cloze still "
+            "exists in its note."
+        )
+        return False
+
+    pairs_label = ", ".join(
+        f"note {nid}: {', '.join('c' + str(num) for num in sorted(nums))}"
+        for nid, nums in list(sorted(targets_by_nid.items()))[:20]
+    )
+    if len(targets_by_nid) > 20:
+        pairs_label += ", …"
+    logger.log(
+        f"Corresponding-cloze removal: {len(card_ids)} card(s) selected, "
+        f"{skipped} skipped, per-note targets: {pairs_label}"
+    )
+
+    try:
+        with _Progress(
+            len(targets_by_nid), "Removing corresponding clozes..."
+        ) as progress:
+            changed_notes, removed_counts, _removed_by_nid = (
+                _collect_changed_notes_for_mapping(col, targets_by_nid, progress)
+            )
+    except Exception as error:
+        logger.log(f"Failed to remove corresponding clozes: {error}")
+        showInfo(f"Could not remove the corresponding clozes:\n{error}", parent=parent)
+        return False
+
+    if not changed_notes:
+        tooltip("No corresponding clozes were removed (the notes may have changed).")
+        return False
+
+    try:
+        _checkpoint_save_and_reset(
+            col, changed_notes, "Remove Corresponding Clozes"
+        )
+    except Exception as error:
+        logger.log(f"Failed to save notes after corresponding-cloze removal: {error}")
+        showInfo(f"Could not save the updated notes:\n{error}", parent=parent)
+        return False
+
+    removed_occurrences = sum(removed_counts.values())
+    matched_cards = len(card_ids) - skipped
+    message = (
+        f"Removed {removed_occurrences} corresponding cloze(s) for "
+        f"{matched_cards} selected card(s) from {len(changed_notes)} note(s)."
+    )
+    if skipped:
+        message += f" Skipped {skipped} selected card(s)."
+    logger.log(message)
+    tooltip(message)
+    return True
+
+
+def _start_for_selected_cards(browser) -> bool:
+    if _browser_is_notes_mode(browser):
+        tooltip(
+            "Switch the browser to Cards mode to remove the cloze of each "
+            "selected card, or use 'Remove Clozes by Number...' here."
+        )
+        return False
+    return start_remove_corresponding_clozes_for_cards(
+        browser, _selected_browser_card_ids(browser)
+    )
+
+
+# -- browser menu-bar and context-menu hooks -----------------------------------
+#
+# Both actions are offered in three places, all gated by the
+# ``browser_context_menu`` config option:
+# - the browser's Cards and Notes menus (``browser_menus_did_init``), which
+#   also makes it reachable from the right-click menu that Anki builds by
+#   copying those menus' actions,
+# - the browser table's right-click menu (``browser_will_show_context_menu``),
+#   de-duplicated against the copied menu-bar action,
+# - the sidebar right-click menu for selected tags/decks.
+
+_MENU_ACTION_DATA = "remove-clozes-by-number"
+_AUTO_MENU_ACTION_DATA = "remove-selected-cards-corresponding-clozes"
+
+
+def _start_for_browser(browser) -> bool:
+    return start_remove_clozes_for_notes(
+        browser,
+        _selected_browser_note_ids(browser),
+        "Cards selected in the card browser",
+    )
+
+
+def _menu_has_remove_clozes_action(menu, marker: str, text_label: str) -> bool:
+    """True when Anki already copied our menu-bar action into ``menu``."""
+    try:
+        actions = menu.actions()
+    except Exception:
+        return False
+    for action in actions or []:
+        try:
+            data = action.data() if callable(getattr(action, "data", None)) else None
+        except Exception:
+            data = None
+        if data == marker:
+            return True
+        text = getattr(action, "text", None)
+        try:
+            text = text() if callable(text) else text
+        except Exception:
+            text = None
+        if text == text_label:
+            return True
+    return False
+
+
+def setup_browser_menus(browser) -> None:
+    """Add both actions to the browser's Cards and Notes menus."""
+    if not _menu_enabled() or browser is None:
+        return
+    if getattr(browser, "_remove_clozes_menu_actions", None) is not None:
+        return
+    form = getattr(browser, "form", None)
+    menus = [
+        menu
+        for menu in (
+            getattr(form, "menu_Cards", None),
+            getattr(form, "menu_Notes", None),
+        )
+        if menu is not None
+    ]
+    if not menus:
+        return
+    try:
+        # Imported lazily so importing this module stays cheap/light.
+        from aqt.qt import QAction
+    except Exception:
+        return
+
+    def _make_action(text: str, marker: str, slot) -> object:
+        action = QAction(text, browser)
+        try:
+            action.setData(marker)
+        except Exception:
+            pass
+        action.triggered.connect(
+            lambda _checked=False, b=browser, s=slot: s(b)
+        )
+        return action
+
+    actions = [
+        _make_action(MENU_ACTION_TEXT, _MENU_ACTION_DATA, _start_for_browser),
+        _make_action(
+            AUTO_MENU_ACTION_TEXT,
+            _AUTO_MENU_ACTION_DATA,
+            _start_for_selected_cards,
+        ),
+    ]
+    for menu in menus:
+        menu.addSeparator()
+        for action in actions:
+            menu.addAction(action)
+    try:
+        browser._remove_clozes_menu_actions = actions
+    except Exception:
+        pass
 
 
 def on_browser_context_menu(browser, menu) -> None:
     if not _menu_enabled() or menu is None:
         return
-    try:
-        nids = _selected_browser_note_ids(browser)
-    except Exception:
-        nids = []
-    menu.addSeparator()
-    action = menu.addAction(
-        MENU_ACTION_TEXT,
-        lambda b=browser: start_remove_clozes_for_notes(
-            b,
-            _selected_browser_note_ids(b),
-            "Cards selected in the card browser",
-        ),
+    # Anki copies the main Cards/Notes menu actions into this menu first;
+    # our menu-bar actions (same QActions) are then already present, so
+    # only add whichever of the two is missing (e.g. the menu-bar setup
+    # ran while the feature was disabled in config).
+    has_dialog = _menu_has_remove_clozes_action(
+        menu, _MENU_ACTION_DATA, MENU_ACTION_TEXT
     )
-    if action is not None and hasattr(action, "setEnabled"):
+    has_auto = _menu_has_remove_clozes_action(
+        menu, _AUTO_MENU_ACTION_DATA, AUTO_MENU_ACTION_TEXT
+    )
+    if has_dialog and has_auto:
+        return
+
+    def _add(text, slot, enabled):
+        action = menu.addAction(text, lambda b=browser, s=slot: s(b))
+        if action is not None and hasattr(action, "setEnabled"):
+            try:
+                action.setEnabled(bool(enabled))
+            except Exception:
+                pass
+
+    added_separator = False
+
+    def _ensure_separator() -> None:
+        nonlocal added_separator
+        if not added_separator:
+            menu.addSeparator()
+            added_separator = True
+
+    if not has_dialog:
         try:
-            action.setEnabled(bool(nids))
+            nids = _selected_browser_note_ids(browser)
         except Exception:
-            pass
+            nids = []
+        _ensure_separator()
+        _add(MENU_ACTION_TEXT, _start_for_browser, bool(nids))
+
+    if not has_auto and not _browser_is_notes_mode(browser):
+        try:
+            card_ids = _selected_browser_card_ids(browser)
+        except Exception:
+            card_ids = []
+        _ensure_separator()
+        _add(AUTO_MENU_ACTION_TEXT, _start_for_selected_cards, bool(card_ids))
 
 
 def on_sidebar_context_menu(sidebar, menu, item, index) -> None:
