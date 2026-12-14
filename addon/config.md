@@ -1,6 +1,6 @@
 ### `hotkey`
 
-(string): Hotkey used to trigger cloze removal on selected text. Needs to be a valid key sequence. Default: `Ctrl+Alt+Shift+R`
+(string): Hotkey used to trigger cloze removal on selected text. Needs to be a valid key sequence. Default: `Ctrl+Shift+R` (paired with Anki's `Ctrl+Shift+C` make-cloze shortcut; installs still storing the old `Ctrl+Alt+Shift+R` default are migrated automatically, custom hotkeys are kept)
 
 ### `strip_pasted_clozes_in_non_cloze_fields`
 

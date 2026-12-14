@@ -8,7 +8,11 @@ def create_general_tab(dialog) -> QWidget:
     # Hotkey
     hotkey_layout = QHBoxLayout()
     hotkey_layout.addWidget(QLabel("Hotkey:"))
-    dialog.hotkey_input = QLineEdit(dialog.config.get("hotkey", "Ctrl+Alt+Shift+R"))
+    initial_hotkey = dialog.config.get("hotkey", "Ctrl+Shift+R")
+    if initial_hotkey == "Ctrl+Alt+Shift+R":
+        # Migrate the pre-3.0.1 stored default forward (see _configured_hotkey).
+        initial_hotkey = "Ctrl+Shift+R"
+    dialog.hotkey_input = QLineEdit(initial_hotkey)
     hotkey_layout.addWidget(dialog.hotkey_input)
     layout.addLayout(hotkey_layout)
 

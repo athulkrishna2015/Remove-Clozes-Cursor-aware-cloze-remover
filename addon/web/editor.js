@@ -89,7 +89,7 @@ Cursor-aware, nested-safe cloze remover with native undo
     const config = getRemoveClozesConfig();
     return typeof config.hotkey === "string" && config.hotkey.trim()
       ? config.hotkey
-      : "Ctrl+Alt+Shift+R";
+      : "Ctrl+Shift+R";
   }
 
   let cachedReviewClozeFieldNames = null;

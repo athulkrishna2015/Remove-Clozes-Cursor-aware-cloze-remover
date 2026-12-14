@@ -97,7 +97,11 @@ class ClozeParsingTests(unittest.TestCase):
 
     def test_default_hotkey(self):
         mod = load_addon_module()
-        self.assertEqual(mod._configured_hotkey(), "Ctrl+Alt+Shift+R")
+        self.assertEqual(mod._configured_hotkey(), "Ctrl+Shift+R")
+
+    def test_old_default_hotkey_migrates(self):
+        mod = load_addon_module({"hotkey": "Ctrl+Alt+Shift+R"})
+        self.assertEqual(mod._configured_hotkey(), "Ctrl+Shift+R")
 
     def test_custom_hotkey(self):
         mod = load_addon_module({"hotkey": "Ctrl+F10"})

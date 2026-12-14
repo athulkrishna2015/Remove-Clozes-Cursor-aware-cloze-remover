@@ -22,7 +22,7 @@ A powerful Anki editor enhancement that removes cloze formatting around the care
 - **Live Logs**: Real-time logging tab inside the config UI to monitor actions and backend modes.
 
 ## Usage
-- **Hotkey**: Default is `Ctrl+Alt+Shift+R`. Customize it in the Add-on Config.
+- **Hotkey**: Default is `Ctrl+Shift+R` (paired with Anki's `Ctrl+Shift+C` make-cloze shortcut). Customize it in the Add-on Config.
 - **Caret**: Place the cursor inside a cloze and press the hotkey to unwrap it.
 - **Selection**: Select multiple clozes and press the hotkey to remove all of them at once.
 - **MathJax**: Works seamlessly with rendered MathJax in the editor.
@@ -52,6 +52,9 @@ If you find this add-on useful, please consider supporting its development:
   - Or switch Backend Mode to **Python** or **Auto**.
 
 ## Changelog
+### 3.0.1 (2026-12-14)
+- **New Default Hotkey**: Changed the default cloze-removal hotkey from `Ctrl+Alt+Shift+R` to `Ctrl+Shift+R`, paired with Anki's `Ctrl+Shift+C` make-cloze shortcut (C = create, R = remove). Installs still storing the old default are migrated automatically; custom hotkeys are preserved.
+
 ### 3.0.0 (2026-12-14)
 - **Automatic Per-Card Removal**: Added "Remove Corresponding Clozes from Selected Cards" to the browser's Cards/Notes menus and right-click menu. In Cards mode it removes, with no dialog, only each selected card's corresponding cloze number from that card's note (e.g. a selected `c1` card and `c2` card of different notes remove `c1` and `c2` respectively, leaving other clozes untouched). The menu-bar entries sit alongside the existing "Remove Clozes by Number…" dialog action.
 

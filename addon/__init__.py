@@ -89,10 +89,16 @@ def _addon_config() -> dict[str, Any]:
 
 
 def _configured_hotkey() -> str:
-    default = "Ctrl+Alt+Shift+R"
+    default = "Ctrl+Shift+R"
     config = _addon_config()
     hotkey = config.get("hotkey", default)
     if isinstance(hotkey, str) and hotkey.strip():
+        # Users who never customized the hotkey still have the pre-3.0.1
+        # default stored in their config; migrate that exact value to the
+        # new default (paired with Ctrl+Shift+C "make cloze"). Any other
+        # stored value is a deliberate customization and is kept.
+        if hotkey.strip() == "Ctrl+Alt+Shift+R":
+            return default
         return hotkey
     return default
 
