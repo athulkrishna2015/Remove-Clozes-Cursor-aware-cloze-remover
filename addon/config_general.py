@@ -8,13 +8,23 @@ def create_general_tab(dialog) -> QWidget:
     # Hotkey
     hotkey_layout = QHBoxLayout()
     hotkey_layout.addWidget(QLabel("Hotkey:"))
-    initial_hotkey = dialog.config.get("hotkey", "Ctrl+Shift+R")
-    if initial_hotkey == "Ctrl+Alt+Shift+R":
-        # Migrate the pre-3.0.1 stored default forward (see _configured_hotkey).
-        initial_hotkey = "Ctrl+Shift+R"
-    dialog.hotkey_input = QLineEdit(initial_hotkey)
+    # Show the stored hotkey exactly as-is: the one-time default
+    # migration runs at add-on startup (see _migrate_hotkey_once), and a
+    # deliberately restored hotkey must never be rewritten here.
+    dialog.hotkey_input = QLineEdit(dialog.config.get("hotkey", "Ctrl+Alt+Shift+R"))
     hotkey_layout.addWidget(dialog.hotkey_input)
     layout.addLayout(hotkey_layout)
+
+    # Backup hotkey (editor only; intentionally not used in the browser)
+    backup_layout = QHBoxLayout()
+    backup_layout.addWidget(QLabel("Backup hotkey:"))
+    dialog.backup_hotkey_input = QLineEdit(dialog.config.get("backup_hotkey", "Ctrl+Shift+R"))
+    dialog.backup_hotkey_input.setToolTip(
+        "Secondary cloze-removal shortcut in the editor. Leave the primary "
+        "hotkey unchanged and set this to a different combination to use both."
+    )
+    backup_layout.addWidget(dialog.backup_hotkey_input)
+    layout.addLayout(backup_layout)
 
     # Strip pasted clozes
     dialog.strip_cb = QCheckBox("Strip pasted clozes in non-cloze fields")

@@ -72,6 +72,7 @@ class ConfigDialog(QDialog):
 
     def save_config(self):
         self.config["hotkey"] = self.hotkey_input.text()
+        self.config["backup_hotkey"] = self.backup_hotkey_input.text()
         self.config["strip_pasted_clozes_in_non_cloze_fields"] = self.strip_cb.isChecked()
         self.config["process_clozes_inside_mathjax"] = self.mathjax_cb.isChecked()
         self.config["backend_mode"] = self.backend_mode_combo.currentData()

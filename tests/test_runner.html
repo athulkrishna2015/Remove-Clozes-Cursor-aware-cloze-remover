@@ -58,6 +58,7 @@
             test_serialize_field_html_preserves_mathjax_angle_brackets();
             test_serialize_replacement_html_round_trips_mathjax_angle_brackets();
             test_remove_ai_hints();
+            test_no_selection_removes_all_clozes_in_field();
 
             const summary = document.createElement('h3');
             summary.innerHTML = `Tests completed: <span class="${failed === 0 ? 'pass' : 'fail'}">${passed} passed, ${failed} failed</span>`;
@@ -254,6 +255,57 @@
                 assert(restoredData.hasOwnProperty("c1"), "AI hints c1 key is successfully restored on undo!");
                 assert(restoredData.c1.correct_answer === "141", "AI hints c1 content is preserved intact!");
             }
+        }
+
+        function test_no_selection_removes_all_clozes_in_field() {
+            // Collapsed cursor INSIDE one of several clozes -> only that
+            // cloze is removed (original cursor-aware behavior).
+            sandbox.innerHTML = "{{c1::a}} mid {{c2::b}} end {{c1::c}}";
+            sandbox.focus();
+            const collapsed = document.createRange();
+            collapsed.setStart(sandbox.firstChild, 8); // inside {{c1::a}}
+            collapsed.collapse(true);
+            const sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(collapsed);
+            window.removeClozes();
+            assert(sandbox.textContent === "a mid {{c2::b}} end {{c1::c}}", "collapsed inside a cloze removes only that cloze");
+
+            // Collapsed cursor OUTSIDE every cloze -> all clozes in the
+            // field are removed.
+            sandbox.innerHTML = "{{c1::a}} mid {{c2::b}} end {{c1::c}}";
+            sandbox.focus();
+            const outsideMulti = document.createRange();
+            outsideMulti.setStart(sandbox.firstChild, 11); // inside "mid"
+            outsideMulti.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(outsideMulti);
+            window.removeClozes();
+            assert(sandbox.textContent === "a mid b end c", "collapsed outside all clozes removes every cloze in the field");
+
+            // Selection behavior unchanged: only clozes inside the
+            // selection are removed.
+            sandbox.innerHTML = "{{c1::a}} mid {{c2::b}} end {{c1::c}}";
+            sandbox.focus();
+            const wholeFirst = document.createRange();
+            wholeFirst.setStart(sandbox.firstChild, 0);
+            wholeFirst.setEnd(sandbox.firstChild, 10); // exactly "{{c1::a}}"
+            sel.removeAllRanges();
+            sel.addRange(wholeFirst);
+            window.removeClozes();
+            assert(sandbox.textContent === "a mid {{c2::b}} end {{c1::c}}", "selection removes only clozes inside the selection");
+
+            // Cursor not inside any editor field: clozes are removed
+            // from every field (button/shortcut pressed with no focus).
+            const wrap = document.createElement("div");
+            wrap.innerHTML = '<div contenteditable="true">{{c1::a}}</div><div contenteditable="true">{{c2::b}}</div>';
+            document.body.appendChild(wrap);
+            sel.removeAllRanges();
+            if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+            window.removeClozes();
+            const fields = wrap.querySelectorAll('[contenteditable="true"]');
+            assert(fields[0].textContent === "a" && fields[1].textContent === "b", "no field focused removes clozes from all fields");
+            wrap.remove();
         }
 
         // Run tests when loaded

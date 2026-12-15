@@ -1,6 +1,10 @@
 ### `hotkey`
 
-(string): Hotkey used to trigger cloze removal on selected text. Needs to be a valid key sequence. Default: `Ctrl+Shift+R` (paired with Anki's `Ctrl+Shift+C` make-cloze shortcut; installs still storing the old `Ctrl+Alt+Shift+R` default are migrated automatically, custom hotkeys are kept)
+(string): Hotkey used to trigger cloze removal on selected text. Needs to be a valid key sequence. Default: `Ctrl+Alt+Shift+R`. The v3.0.1 default `Ctrl+Shift+R` conflicts with Anki's card-browser sidebar toggle, so installs still storing exactly that value are migrated back to `Ctrl+Alt+Shift+R` once (persisted marker); any other stored value — including a deliberately restored `Ctrl+Shift+R` — is kept thereafter. See `backup_hotkey` for the secondary shortcut.
+
+### `backup_hotkey`
+
+(string): Secondary hotkey that also triggers cloze removal in the editor (Add/Edit and EFDRC review editing; intentionally not registered in the card browser). Default: `Ctrl+Shift+R`. Both `hotkey` and `backup_hotkey` can be changed in the add-on Config GUI; if they are set to the same combination, only the primary registration is made.
 
 ### `strip_pasted_clozes_in_non_cloze_fields`
 

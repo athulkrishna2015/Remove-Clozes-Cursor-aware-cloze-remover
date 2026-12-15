@@ -5,7 +5,7 @@
 A powerful Anki editor enhancement that removes cloze formatting around the caret or within a selection. It correctly handles nested clozes, MathJax, and can strip cloze markup from pasted content in non-cloze fields.
 
 ## Features
-- **Cursor-Aware**: Removes only the innermost cloze enclosing the caret.
+- **Cursor-Aware**: With a collapsed cursor inside one of several clozes, removes only that cloze; with the cursor outside every cloze, removes all clozes in the field; with a selection, removes the clozes within it.
 - **Selection-Based**: Removes all clozes found within a selected block of text.
 - **MathJax Support**: Works inside MathJax elements (e.g., `\({{c1::text}}\)`). Handles complex MathJax with nested braces (`\text{...{...}}`) by using depth-aware parsing.
 - **Rendered MathJax Awareness**: Correctly targets clozes even when "MathJax Preview" is enabled. It escapes the Shadow DOM and maps the selection to the underlying TeX source automatically.
@@ -22,8 +22,8 @@ A powerful Anki editor enhancement that removes cloze formatting around the care
 - **Live Logs**: Real-time logging tab inside the config UI to monitor actions and backend modes.
 
 ## Usage
-- **Hotkey**: Default is `Ctrl+Shift+R` (paired with Anki's `Ctrl+Shift+C` make-cloze shortcut). Customize it in the Add-on Config.
-- **Caret**: Place the cursor inside a cloze and press the hotkey to unwrap it.
+- **Hotkey**: Default is `Ctrl+Alt+Shift+R`. Customize it in the Add-on Config. (The v3.0.1 default `Ctrl+Shift+R` conflicted with Anki's card-browser sidebar toggle, so the default reverted — see Changelog.) **`Ctrl+Shift+R` also works as a backup shortcut in the editor** (Add/Edit and EFDRC review editing, handled both by Qt and inside the editor webview); **both** the primary and backup hotkeys can be changed in the Add-on Config. The backup is deliberately not registered in the card browser, where `Ctrl+Shift+R` belongs to the sidebar toggle.
+- **Caret**: With no selection and the cursor inside a cloze, the hotkey removes only that cloze; with the cursor outside all clozes it removes every cloze in the field (a lone cloze is always safe to remove). The RC toolbar button is always clickable — even with no field focused — and then removes clozes from all fields (the hotkeys behave the same way).
 - **Selection**: Select multiple clozes and press the hotkey to remove all of them at once.
 - **MathJax**: Works seamlessly with rendered MathJax in the editor.
 - **Paste**: Pasting `{{c1::text}}` into a normal field (without `cloze:`) automatically converts it to `text`.
@@ -52,6 +52,11 @@ If you find this add-on useful, please consider supporting its development:
   - Or switch Backend Mode to **Python** or **Auto**.
 
 ## Changelog
+### 3.1.0 (2026-12-15)
+- **Fixed #1 — Hotkey default & migration**: The v3.0.1 default `Ctrl+Shift+R` conflicts with Anki's card-browser sidebar toggle, and the old-default migration re-applied on every config read, making the previous shortcut impossible to restore. The default reverts to `Ctrl+Alt+Shift+R`, and migration now runs **once** at startup (persisted marker): installs still storing exactly `Ctrl+Shift+R` are moved back, while any deliberately chosen hotkey is preserved thereafter.
+- **Backup editor shortcut**: `Ctrl+Shift+R` (configurable via the new *Backup hotkey* field in Config, like the primary) is additionally registered in the editor (Add/Edit and EFDRC review editing, via both Qt and the editor webview), alongside the configured primary. It is not registered in the card browser, where that combination is Anki's sidebar toggle.
+- **Fixed #2 — No selection removes all clozes in field**: Triggering cloze removal with no text selected now removes all clozes in the current field (previously only the innermost cloze at the cursor), regardless of cursor position. Behavior with a selection is unchanged. The RC toolbar button is now always clickable (even with no field focused), and the button/hotkeys pressed with no field focused remove clozes from all fields in the note.
+
 ### 3.0.1 (2026-12-14)
 - **New Default Hotkey**: Changed the default cloze-removal hotkey from `Ctrl+Alt+Shift+R` to `Ctrl+Shift+R`, paired with Anki's `Ctrl+Shift+C` make-cloze shortcut (C = create, R = remove). Installs still storing the old default are migrated automatically; custom hotkeys are preserved.
 

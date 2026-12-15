@@ -62,6 +62,9 @@ If you are on Windows, open `tests\\test_runner.html` in a browser.
 ### 3. Manual Verification Checklist
 Use this when validating fixes that touch selection handling or MathJax:
 - In the editor, test cursor-only removal inside a cloze (no selection).
+- **No-selection behavior (issue #2)**: with a collapsed cursor anywhere in a field containing several clozes (inside or outside a cloze), triggering removal deletes *all* clozes in that field, keeping their text. With a text selection, only clozes inside the selection are removed.
+- **No field focused**: click away from all fields (or press the hotkey with no field focused) and trigger removal via RC button or shortcut — clozes should be removed from *all* fields of the note. The RC button must never appear disabled.
+- **Hotkey default/migration (issue #1)**: fresh install defaults to `Ctrl+Alt+Shift+R`. An install still storing exactly `Ctrl+Shift+R` (the v3.0.1 default) is migrated once at startup (marker `_hotkey_default_migrated_v302`); after that, deliberately setting either combination (any word order) in Config is preserved across restarts and config saves. `Ctrl+Shift+R` additionally works as a configurable backup in the editor (Add/Edit + EFDRC review editing; Config → *Backup hotkey*, `backup_hotkey` key, also injected into the editor JS as `backupHotkey`) — verify it does **not** hijack the sidebar toggle in the card browser (editor-only registration).
 - In the editor, test selection removal spanning multiple clozes.
 - Toggle **MathJax Preview** on and repeat both tests.
 - Toggle **Safe Backend Mode** on and confirm:

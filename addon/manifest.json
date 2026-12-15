@@ -3,12 +3,12 @@
   "package": "remove_clozes",
   "ankiweb_id": "232855722",
   "author": "athulkrishna2015",
-  "version": "3.0.1",
+  "version": "3.1.0",
   "homepage": "https://github.com/athulkrishna2015/Remove-Clozes-Cursor-aware-cloze-remover",
   "conflicts": [
     "836994508"
   ],
   "mod": 1653128682,
   "min_point_version": 28,
-  "human_version": "3.0.1"
+  "human_version": "3.1.0"
 }

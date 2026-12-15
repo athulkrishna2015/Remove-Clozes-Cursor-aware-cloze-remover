@@ -89,18 +89,54 @@ def _addon_config() -> dict[str, Any]:
 
 
 def _configured_hotkey() -> str:
-    default = "Ctrl+Shift+R"
+    default = "Ctrl+Alt+Shift+R"
     config = _addon_config()
     hotkey = config.get("hotkey", default)
     if isinstance(hotkey, str) and hotkey.strip():
-        # Users who never customized the hotkey still have the pre-3.0.1
-        # default stored in their config; migrate that exact value to the
-        # new default (paired with Ctrl+Shift+C "make cloze"). Any other
-        # stored value is a deliberate customization and is kept.
-        if hotkey.strip() == "Ctrl+Alt+Shift+R":
-            return default
         return hotkey
     return default
+
+
+def _configured_backup_hotkey() -> str:
+    config = _addon_config()
+    backup = config.get("backup_hotkey", BACKUP_HOTKEY)
+    if isinstance(backup, str) and backup.strip():
+        return backup.strip()
+    return BACKUP_HOTKEY
+
+
+_HOTKEY_MIGRATION_MARKER = "_hotkey_default_migrated_v302"
+# The v3.0.1 default. It conflicts with Anki's built-in card-browser
+# sidebar toggle (Ctrl+Shift+R), so the default reverts to
+# Ctrl+Alt+Shift+R (issue #1).
+_V301_DEFAULT_HOTKEY = "Ctrl+Shift+R"
+
+
+def _migrate_hotkey_once() -> None:
+    """One-time migration of the v3.0.1 default back to Ctrl+Alt+Shift+R.
+
+    Runs once (persisted marker): installs still storing exactly the
+    v3.0.1 default are moved to the conflict-free default. Afterwards the
+    marker prevents re-migration, so a deliberately chosen hotkey —
+    including Ctrl+Shift+R or Ctrl+Alt+Shift+R spelled in any order —
+    is never overridden again (issue #1).
+    """
+    try:
+        config = _addon_config()
+        if config.get(_HOTKEY_MIGRATION_MARKER):
+            return
+        new_config = dict(config)
+        new_config[_HOTKEY_MIGRATION_MARKER] = True
+        stored = config.get("hotkey")
+        if isinstance(stored, str) and stored.strip() == _V301_DEFAULT_HOTKEY:
+            new_config["hotkey"] = "Ctrl+Alt+Shift+R"
+            logger.log(
+                "Migrated hotkey from v3.0.1 default Ctrl+Shift+R back to "
+                "conflict-free Ctrl+Alt+Shift+R (one-time migration)."
+            )
+        mw.addonManager.writeConfig(MODULE_ADDON, new_config)
+    except Exception:
+        pass
 
 
 def _configured_bool(key: str, default: bool) -> bool:
@@ -186,6 +222,7 @@ def _review_cloze_field_names(context: Any) -> Optional[List[str]]:
 def inject_editor_script(web_content: "WebContent", context: Any):
     config = {
         "hotkey": _configured_hotkey(),
+        "backupHotkey": _configured_backup_hotkey(),
         "stripPastedClozesInNonClozeFields": _configured_bool(
             "strip_pasted_clozes_in_non_cloze_fields", True
         ),
@@ -243,6 +280,50 @@ def _apply_backend_result(editor: "Editor", result: Any) -> None:
     _apply_backend_result_backend(editor, result)
 
 
+BACKUP_HOTKEY = "Ctrl+Shift+R"
+
+
+def _register_backup_editor_hotkey(editor: "Editor") -> None:
+    """Register the configured backup hotkey as a backup editor shortcut.
+
+    The editor button only accepts one key sequence (the configured
+    primary hotkey), so the backup (default Ctrl+Shift+R, configurable
+    via ``backup_hotkey``) gets its own QShortcut with the
+    same save-then-run wrapper the button uses. It is deliberately not
+    registered in the card browser, where Ctrl+Shift+R is Anki's own
+    sidebar-toggle shortcut (issue #1). The editor webview also catches
+    this combination in JS (see editor.js) for focus cases where the
+    Qt shortcut is not delivered.
+    """
+    try:
+        from aqt.qt import QKeySequence, QShortcut
+
+        backup = _configured_backup_hotkey()
+        primary = _configured_hotkey()
+        if primary.replace(" ", "").lower() == backup.replace(" ", "").lower():
+            return
+        widget = getattr(editor, "widget", None)
+        if widget is None:
+            return
+
+        def _on_backup() -> None:
+            try:
+                editor.call_after_note_saved(
+                    lambda: remove_clozes(editor), keepFocus=True
+                )
+            except Exception:
+                remove_clozes(editor)
+
+        shortcut = QShortcut(QKeySequence(backup), widget, activated=_on_backup)
+        try:
+            editor._remove_clozes_backup_shortcut = shortcut
+        except Exception:
+            pass
+        logger.log(f"Registered editor backup hotkey: {backup}")
+    except Exception as error:
+        logger.log(f"Failed to register editor backup hotkey {BACKUP_HOTKEY}: {error}")
+
+
 def add_remove_clozes_button(buttons: List[str], editor: "Editor"):
     hotkey = _configured_hotkey()
     b = editor.addButton(
@@ -252,10 +333,17 @@ def add_remove_clozes_button(buttons: List[str], editor: "Editor"):
         f"Remove clozes in selected text ({hotkey})",
         label="RC",
         keys=hotkey,
+        # Stay clickable even when no field has focus/cursor; the JS
+        # entry point then removes clozes from all fields instead of
+        # doing nothing.
+        disables=False,
     )
     buttons.append(b)
+    _register_backup_editor_hotkey(editor)
     return buttons
 
+
+_migrate_hotkey_once()
 
 mw.addonManager.setWebExports(__name__, r"web.*")  # type: ignore
 editor_did_init_buttons.append(add_remove_clozes_button)  # type: ignore

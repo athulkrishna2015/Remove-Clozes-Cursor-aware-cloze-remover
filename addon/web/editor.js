@@ -89,6 +89,13 @@ Cursor-aware, nested-safe cloze remover with native undo
     const config = getRemoveClozesConfig();
     return typeof config.hotkey === "string" && config.hotkey.trim()
       ? config.hotkey
+      : "Ctrl+Alt+Shift+R";
+  }
+
+  function getConfiguredBackupHotkey() {
+    const config = getRemoveClozesConfig();
+    return typeof config.backupHotkey === "string" && config.backupHotkey.trim()
+      ? config.backupHotkey
       : "Ctrl+Shift+R";
   }
 
@@ -159,19 +166,45 @@ Cursor-aware, nested-safe cloze remover with native undo
 
   function installReviewShortcutIfNeeded() {
     const parsed = parseShortcut(getConfiguredHotkey());
-    if (!parsed) return;
+    // Backup shortcut (configurable via backupHotkey in __init__.py);
+    // only bound in editor/review contexts, never the card browser.
+    const backupParsed = parseShortcut(getConfiguredBackupHotkey());
+    if (!parsed && !backupParsed) return;
     if (window.__removeClozesReviewShortcutBound) return;
 
     window.addEventListener("keydown", function (event) {
       if (event.repeat) return;
       if (!isEFDRCEditingContext()) return;
-      if (!shortcutMatches(event, parsed)) return;
+      if (!shortcutMatches(event, parsed) && !shortcutMatches(event, backupParsed)) return;
       removeClozesInSelection();
       event.preventDefault();
       event.stopPropagation();
     }, true);
 
     window.__removeClozesReviewShortcutBound = true;
+  }
+
+  // Backup shortcut inside the editor webview itself. The Qt-side
+  // QShortcut for the backup (see __init__.py) may not be delivered
+  // when the editor webview has focus, so also catch it here at
+  // capture phase while a field is focused. Whichever path
+  // Qt/Chromium delivers first consumes the event, so removal still
+  // happens exactly once.
+  function installEditorBackupShortcutIfNeeded() {
+    const backupParsed = parseShortcut(getConfiguredBackupHotkey());
+    if (!backupParsed) return;
+    if (window.__removeClozesEditorBackupBound) return;
+
+    window.addEventListener("keydown", function (event) {
+      if (event.repeat) return;
+      if (!shortcutMatches(event, backupParsed)) return;
+      if (!getFocusedEditable(getActiveRoot())) return;
+      removeClozesInSelection();
+      event.preventDefault();
+      event.stopPropagation();
+    }, true);
+
+    window.__removeClozesEditorBackupBound = true;
   }
 
   // ==========================================
@@ -1179,14 +1212,192 @@ Cursor-aware, nested-safe cloze remover with native undo
     notifyInput(editable);
   }
 
+  function getFocusedEditable(root) {
+    const active = (root && root.activeElement) || document.activeElement;
+    if (!active) return null;
+    if (active.tagName === "TEXTAREA") return active;
+    // isContentEditable is not reliable in every DOM (jsdom, shadow
+    // retargeting), so also accept the contenteditable attribute.
+    const contentEditableAttr =
+      typeof active.getAttribute === "function"
+        ? active.getAttribute("contenteditable")
+        : null;
+    if (
+      active.isContentEditable ||
+      active.contentEditable === "true" ||
+      (contentEditableAttr !== null && contentEditableAttr !== "false")
+    ) {
+      return active;
+    }
+    return null;
+  }
+
+  function collectEditables(root) {
+    const found = [];
+    const seen = new Set();
+    const gather = (scope) => {
+      if (!scope || !scope.querySelectorAll) return;
+      scope
+        .querySelectorAll('[contenteditable="true"], textarea')
+        .forEach((el) => {
+          if (!seen.has(el)) {
+            seen.add(el);
+            found.push(el);
+          }
+        });
+    };
+    gather(root);
+    // Fields may live inside shadow roots below the active root.
+    const docScope = root && root.querySelectorAll ? root : document;
+    docScope.querySelectorAll("*").forEach((el) => {
+      if (el.shadowRoot) gather(el.shadowRoot);
+    });
+    return found;
+  }
+
+  function removeAllClozesFromTextarea(textarea) {
+    const tmpDiv = document.createElement("div");
+    tmpDiv.textContent = textarea.value;
+    const removedClozeNums = removeAllClozesFromContainer(tmpDiv);
+    if (!removedClozeNums || !removedClozeNums.length) return false;
+    const newValue = tmpDiv.textContent || "";
+    const cursor = Math.min(textarea.selectionStart || 0, newValue.length);
+    textarea.value = newValue;
+    textarea.selectionStart = textarea.selectionEnd = cursor;
+    return true;
+  }
+
+  // Plan/apply split: compute every field's replacement from clones
+  // upfront, then apply all of them before notifying Anki. Applying +
+  // notifying field-by-field lets Anki re-render mid-loop and invalidates
+  // the remaining fields' replacements.
+  function _planRemoveAllClozesFromEditable(editable) {
+    if (editable.tagName === "TEXTAREA") {
+      const tmpDiv = document.createElement("div");
+      tmpDiv.textContent = editable.value;
+      const removedClozeNums = removeAllClozesFromContainer(tmpDiv);
+      if (!removedClozeNums || !removedClozeNums.length) return null;
+      return { editable, kind: "textarea", value: tmpDiv.textContent || "" };
+    }
+    const clone = editable.cloneNode(true);
+    const removedClozeNums = removeAllClozesFromContainer(clone);
+    if (!removedClozeNums || !removedClozeNums.length) return null;
+    return {
+      editable,
+      kind: "html",
+      html: serializeReplacementHTML(clone),
+    };
+  }
+
+  function _applyRemoveAllPlan(root, plan) {
+    const editable = plan.editable;
+    if (plan.kind === "textarea") {
+      const cursor = Math.min(editable.selectionStart || 0, plan.value.length);
+      editable.value = plan.value;
+      editable.selectionStart = editable.selectionEnd = cursor;
+      return true;
+    }
+
+    const range = document.createRange();
+    range.selectNodeContents(editable);
+    const editSel = getRootSelection(root);
+    if (!editSel) return false;
+
+    // execCommand insertHTML replaces the *focused* field's selection;
+    // for an unfocused field it appends at the caret instead of
+    // replacing this field's contents (duplication bug). Only use it
+    // when this field is the focused one; otherwise manipulate the
+    // range directly, which works regardless of focus.
+    const isFocused = getFocusedEditable(root) === editable;
+    if (isFocused && canUseCommand("insertHTML")) {
+      editSel.removeAllRanges();
+      editSel.addRange(range);
+      document.execCommand("insertHTML", false, plan.html);
+      collapseSelectionToEnd(editSel);
+    } else {
+      range.deleteContents();
+      const newFrag = range.createContextualFragment(plan.html);
+      const lastNode = newFrag.lastChild;
+      range.insertNode(newFrag);
+      if (lastNode) {
+        range.setStartAfter(lastNode);
+        range.collapse(true);
+        editSel.removeAllRanges();
+        editSel.addRange(range);
+      } else {
+        editSel.removeAllRanges();
+      }
+    }
+    return true;
+  }
+
+  function removeAllClozesFromEditable(root, editable) {
+    // Work on a clone so index mapping stays stable, then replace the
+    // whole field content in a single edit (one undo step).
+    const plan = _planRemoveAllClozesFromEditable(editable);
+    if (!plan) return false;
+    return _applyRemoveAllPlan(root, plan);
+  }
+
+  function removeAllClozesFromAllEditables(root) {
+    const plans = [];
+    for (const editable of collectEditables(root)) {
+      const plan = _planRemoveAllClozesFromEditable(editable);
+      if (plan) {
+        const fieldRoot =
+          editable.getRootNode && editable.getRootNode() !== document
+            ? editable.getRootNode()
+            : root;
+        plans.push({ plan, fieldRoot });
+      }
+    }
+    let removedAny = false;
+    for (const { plan, fieldRoot } of plans) {
+      if (_applyRemoveAllPlan(fieldRoot, plan)) removedAny = true;
+    }
+    for (const { plan } of plans) {
+      notifyInput(plan.editable);
+    }
+    return removedAny;
+  }
+
+  // Collapsed-cursor behavior: with multiple clozes in the field and
+  // the cursor inside one of them, remove only that cloze (the original
+  // cursor-aware behavior). With the cursor outside every cloze — or
+  // with a single cloze in the field — remove all clozes in the field.
+  function removeClozesForCollapsedCursorInEditable(root, editable, sel) {
+    const text = getEditableSourceText(editable);
+    const ranges = findAllClozeRanges(text);
+    if (!ranges.length) return false;
+    if (ranges.length > 1 && sel) {
+      const pos = getCursorIndexInSource(editable, sel);
+      const innermost = pos >= 0 ? findInnermostClozeAt(text, pos) : null;
+      if (innermost) {
+        if (!replaceClozeByBounds(root, editable, innermost)) return false;
+        if (innermost.clozeNum) removeAiHint(editable, innermost.clozeNum);
+        return true;
+      }
+    }
+    return removeAllClozesFromEditable(root, editable);
+  }
+
   function removeClozesInSelection() {
     const root = getActiveRoot();
-    const editable = getEditableDiv(root);
+    const focusedEditable = getFocusedEditable(root);
+    const editable = focusedEditable || getEditableDiv(root);
     if (!editable) return;
     const processClozesInsideMathjax = getProcessClozesInsideMathjax();
     if (editable.tagName === "TEXTAREA" && !processClozesInsideMathjax) return;
 
     if (editable.focus) editable.focus();
+
+    if (!focusedEditable) {
+      // Cursor is not inside any editor field (e.g. toolbar button or
+      // shortcut pressed with no field focused): remove clozes from
+      // every field instead of doing nothing.
+      removeAllClozesFromAllEditables(root);
+      return;
+    }
 
     const sel = root.getSelection ? root.getSelection() : document.getSelection();
     
@@ -1195,7 +1406,29 @@ Cursor-aware, nested-safe cloze remover with native undo
       const start = editable.selectionStart;
       const end = editable.selectionEnd;
       if (start === end) {
-        removeClozeAtCursor();
+        // Collapsed cursor: multiple clozes + cursor inside one ->
+        // remove only that cloze; otherwise remove all in the field.
+        const ranges = findAllClozeRanges(editable.value);
+        if (ranges.length > 1) {
+          const innermost = findInnermostClozeAt(editable.value, start);
+          if (innermost) {
+            const content = editable.value.slice(
+              innermost.textStart,
+              innermost.textEnd
+            );
+            editable.value =
+              editable.value.slice(0, innermost.openStart) +
+              content +
+              editable.value.slice(innermost.closeEnd);
+            editable.selectionStart = editable.selectionEnd =
+              innermost.openStart + content.length;
+            notifyInput(editable);
+            return;
+          }
+        }
+        if (removeAllClozesFromTextarea(editable)) {
+          notifyInput(editable);
+        }
         return;
       }
       
@@ -1217,11 +1450,20 @@ Cursor-aware, nested-safe cloze remover with native undo
       return;
     }
 
-    if (!sel || sel.rangeCount === 0) return;
+    if (!sel || sel.rangeCount === 0) {
+      // Field focused but no selection range survived: same as a
+      // collapsed cursor — remove all clozes in this field.
+      if (removeAllClozesFromEditable(root, editable)) {
+        notifyInput(editable);
+      }
+      return;
+    }
 
     let range = sel.getRangeAt(0);
     if (range.collapsed) {
-      removeClozeAtCursor();
+      if (removeClozesForCollapsedCursorInEditable(root, editable, sel)) {
+        notifyInput(editable);
+      }
       return;
     }
 
@@ -1284,10 +1526,12 @@ Cursor-aware, nested-safe cloze remover with native undo
   window.removeClozesBackend = function () {
     const root = getActiveRoot();
     const editable = getEditableDiv(root);
-    if (!editable) return { changed: false };
+    // No focused field/selection: let the Python side fall back to the
+    // JS path, which removes clozes from all fields in that case.
+    if (!editable) return { changed: false, reason: "selection-collapsed" };
 
     const selection = root.getSelection ? root.getSelection() : document.getSelection();
-    if (!selection || selection.rangeCount === 0) return { changed: false };
+    if (!selection || selection.rangeCount === 0) return { changed: false, reason: "selection-collapsed" };
 
     if (editable.tagName === "TEXTAREA") {
       const start = editable.selectionStart;
@@ -1374,6 +1618,9 @@ Cursor-aware, nested-safe cloze remover with native undo
     stripClozesFromHTML,
     stripClozesFromText,
     removeAllClozesFromContainer,
+    removeAllClozesFromEditable,
+    removeAllClozesFromTextarea,
+    removeAllClozesFromAllEditables,
     replaceClozeByBounds,
     replaceClozeByBoundsInContainer,
     removeAiHint,
@@ -1403,5 +1650,6 @@ Cursor-aware, nested-safe cloze remover with native undo
 
   installPasteHandlerIfNeeded();
   installReviewShortcutIfNeeded();
+  installEditorBackupShortcutIfNeeded();
   installUndoSyncHandler();
 })();

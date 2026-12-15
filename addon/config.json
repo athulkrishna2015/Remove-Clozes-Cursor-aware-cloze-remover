@@ -1,5 +1,6 @@
 {
-    "hotkey": "Ctrl+Shift+R",
+    "hotkey": "Ctrl+Alt+Shift+R",
+    "backup_hotkey": "Ctrl+Shift+R",
     "strip_pasted_clozes_in_non_cloze_fields": true,
     "process_clozes_inside_mathjax": true,
     "backend_mode": "auto",
