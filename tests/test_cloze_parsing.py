@@ -203,5 +203,22 @@ class ClozeParsingTests(unittest.TestCase):
         mod.add_remove_clozes_button([], editor)
         self.assertEqual(sys.modules["aqt.qt"].QShortcut.instances, [])
 
+    def test_multi_cloze_removal_mode_config(self):
+        mod = load_addon_module()
+        self.assertEqual(mod._multi_cloze_removal_mode(), "whole")
+        mod = load_addon_module({"multi_cloze_removal_mode": "individual"})
+        self.assertEqual(mod._multi_cloze_removal_mode(), "individual")
+        mod = load_addon_module({"multi_cloze_removal_mode": "INDIVIDUAL"})
+        self.assertEqual(mod._multi_cloze_removal_mode(), "individual")
+        mod = load_addon_module({"multi_cloze_removal_mode": "unknown"})
+        self.assertEqual(mod._multi_cloze_removal_mode(), "whole")
+
+    def test_inject_editor_script_includes_multi_cloze_mode(self):
+        mod = load_addon_module({"multi_cloze_removal_mode": "individual"})
+        editor = sys.modules["aqt.editor"].Editor()
+        web_content = types.SimpleNamespace(js="", head="")
+        mod.inject_editor_script(web_content, editor)
+        self.assertIn('"multiClozeRemovalMode": "individual"', web_content.js)
+
 if __name__ == "__main__":
     unittest.main()

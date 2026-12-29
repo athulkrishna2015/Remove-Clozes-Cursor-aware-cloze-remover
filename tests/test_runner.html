@@ -59,6 +59,7 @@
             test_serialize_replacement_html_round_trips_mathjax_angle_brackets();
             test_remove_ai_hints();
             test_no_selection_removes_all_clozes_in_field();
+            test_multi_cloze_whole_and_individual_modes();
 
             const summary = document.createElement('h3');
             summary.innerHTML = `Tests completed: <span class="${failed === 0 ? 'pass' : 'fail'}">${passed} passed, ${failed} failed</span>`;
@@ -306,6 +307,63 @@
             const fields = wrap.querySelectorAll('[contenteditable="true"]');
             assert(fields[0].textContent === "a" && fields[1].textContent === "b", "no field focused removes clozes from all fields");
             wrap.remove();
+        }
+
+        function test_multi_cloze_whole_and_individual_modes() {
+            const sample = "{{c1::-té}}, {{c2::-sion}}, or {{c3::-tion}} are {{c1,2,3,4::feminine}}.";
+            const ranges = api.findAllClozeRanges(sample);
+            assert(ranges.length === 4, "findAllClozeRanges finds 4 clozes including multi-cloze");
+            assert(ranges[3].clozeNums.join(",") === "1,2,3,4", "Multi-cloze exposes all clozeNums");
+
+            // Full sentence selection removes all clozes including multi-cloze
+            sandbox.innerHTML = sample;
+            api.removeAllClozesFromContainer(sandbox);
+            assert(sandbox.textContent === "-té, -sion, or -tion are feminine.", "removeAllClozesFromContainer removes multi-cloze completely");
+
+            // Approach 1 ("whole"): cursor on number 2 removes entire multi-cloze
+            const multiBounds = ranges[3];
+            const posOn2 = sample.indexOf("2,3");
+            const editWhole = api.resolveMultiClozeEdit(multiBounds, posOn2, posOn2, "whole");
+            assert(editWhole.action === "unwrap", "whole mode unwraps entire multi-cloze at cursor");
+
+            // Approach 2 ("individual"): cursor before/after 2 removes only 2
+            const editCursorBefore2 = api.resolveMultiClozeEdit(multiBounds, posOn2, posOn2, "individual");
+            assert(editCursorBefore2.action === "rewrite-numbers" && editCursorBefore2.newNumbersText === "1,3,4", "individual mode cursor before 2 leaves 1,3,4");
+            const editCursorAfter2 = api.resolveMultiClozeEdit(multiBounds, posOn2 + 1, posOn2 + 1, "individual");
+            assert(editCursorAfter2.action === "rewrite-numbers" && editCursorAfter2.newNumbersText === "1,3,4", "individual mode cursor after 2 leaves 1,3,4");
+
+            // Cursor between the two colons removes entire multi-cloze
+            const posBetweenColons = multiBounds.numbersEnd + 1;
+            const editColons = api.resolveMultiClozeEdit(multiBounds, posBetweenColons, posBetweenColons, "individual");
+            assert(editColons.action === "unwrap", "individual mode cursor between colons unwraps entire cloze");
+
+            // Selection "1,2" or "{{c1,2" leaves "3,4"
+            const sel12Start = sample.indexOf("1,2");
+            const editSel12 = api.resolveMultiClozeEdit(multiBounds, sel12Start, sel12Start + 3, "individual");
+            assert(editSel12.action === "rewrite-numbers" && editSel12.newNumbersText === "3,4", "individual mode selecting 1,2 leaves 3,4");
+            const editSelOpen12 = api.resolveMultiClozeEdit(multiBounds, multiBounds.openStart, sel12Start + 3, "individual");
+            assert(editSelOpen12.action === "rewrite-numbers" && editSelOpen12.newNumbersText === "3,4", "individual mode selecting {{c1,2 leaves 3,4");
+
+            // Selection "3,4" or "3,4::" leaves "1,2"
+            const sel34Start = sample.indexOf("3,4");
+            const editSel34 = api.resolveMultiClozeEdit(multiBounds, sel34Start, sel34Start + 3, "individual");
+            assert(editSel34.action === "rewrite-numbers" && editSel34.newNumbersText === "1,2", "individual mode selecting 3,4 leaves 1,2");
+            const editSel34Colons = api.resolveMultiClozeEdit(multiBounds, sel34Start, multiBounds.textStart, "individual");
+            assert(editSel34Colons.action === "rewrite-numbers" && editSel34Colons.newNumbersText === "1,2", "individual mode selecting 3,4:: leaves 1,2");
+
+            // Multi-digit: selecting "2,2" in {{c1,12,23,34::feminine}} leaves "1,34"
+            const multiDigit = "{{c1,12,23,34::feminine}}";
+            const mdBounds = api.findAllClozeRanges(multiDigit)[0];
+            const sel22Start = multiDigit.indexOf("2,2");
+            const editSel22 = api.resolveMultiClozeEdit(mdBounds, sel22Start, sel22Start + 3, "individual");
+            assert(editSel22.action === "rewrite-numbers" && editSel22.newNumbersText === "1,34", "individual mode selecting 2,2 in 1,12,23,34 leaves 1,34");
+
+            // Container selection in individual mode
+            window.RemoveClozesConfig.multiClozeRemovalMode = "individual";
+            sandbox.innerHTML = sample;
+            api.removeClozesInContainerBySelection(sandbox, sel12Start, sel12Start + 3);
+            assert(sandbox.textContent === "{{c1::-té}}, {{c2::-sion}}, or {{c3::-tion}} are {{c3,4::feminine}}.", "removeClozesInContainerBySelection removes only selected numbers in individual mode");
+            window.RemoveClozesConfig.multiClozeRemovalMode = "whole";
         }
 
         // Run tests when loaded

@@ -513,5 +513,38 @@ class BrowserActionsTests(unittest.TestCase):
         self.assertEqual(col.queries, ['deck:"Foo::Bar"'])
 
 
+    def test_corresponding_cloze_removes_single_number_from_multi_cloze(self):
+        note = FakeNote(
+            1,
+            [
+                "{{c1::-té}}, {{c2::-sion}}, or {{c3::-tion}} "
+                "are {{c1,2,3,4::feminine}}."
+            ],
+        )
+        col = FakeCol(
+            notes={1: note},
+            cards={
+                10: (1, 1),  # c2
+                11: (1, 3),  # c4
+            },
+        )
+        ok = self.mod.start_remove_corresponding_clozes_for_cards(
+            None, [10], col=col
+        )
+        self.assertTrue(ok)
+        self.assertEqual(
+            note.fields[0],
+            "{{c1::-té}}, -sion, or {{c3::-tion}} are {{c1,3,4::feminine}}.",
+        )
+
+        ok2 = self.mod.start_remove_corresponding_clozes_for_cards(
+            None, [11], col=col
+        )
+        self.assertTrue(ok2)
+        self.assertEqual(
+            note.fields[0],
+            "{{c1::-té}}, -sion, or {{c3::-tion}} are {{c1,3::feminine}}.",
+        )
+
 if __name__ == "__main__":
     unittest.main()

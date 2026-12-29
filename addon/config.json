@@ -4,5 +4,6 @@
     "strip_pasted_clozes_in_non_cloze_fields": true,
     "process_clozes_inside_mathjax": true,
     "backend_mode": "auto",
+    "multi_cloze_removal_mode": "whole",
     "browser_context_menu": true
 }

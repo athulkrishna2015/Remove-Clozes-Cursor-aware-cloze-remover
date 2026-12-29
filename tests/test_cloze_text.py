@@ -188,5 +188,98 @@ class ClozeTextTests(unittest.TestCase):
         self.assertEqual(removed, Counter({1: 1}))
 
 
+    # -- multi-cloze syntax (issue #3) -------------------------------------
+
+    def test_multi_cloze_ranges_and_counts(self):
+        text = (
+            "{{c1::-té}}, {{c2::-sion}}, or {{c3::-tion}} "
+            "are {{c1,2,3,4::feminine}}."
+        )
+        ranges = self.mod.find_all_cloze_ranges(text)
+        self.assertEqual(len(ranges), 4)
+        self.assertEqual(ranges[3].cloze_nums, (1, 2, 3, 4))
+        self.assertEqual(ranges[3].cloze_num, 1)
+        self.assertEqual(
+            self.mod.count_clozes_in_text(text),
+            Counter({1: 2, 2: 2, 3: 2, 4: 1}),
+        )
+
+    def test_multi_cloze_partial_and_full_removal_examples(self):
+        text = (
+            "{{c1::-té}}, {{c2::-sion}}, or {{c3::-tion}} "
+            "are {{c1,2,3,4::feminine}}."
+        )
+        new, removed = self.mod.remove_clozes_by_number(text, {2})
+        self.assertEqual(
+            new,
+            "{{c1::-té}}, -sion, or {{c3::-tion}} are {{c1,3,4::feminine}}.",
+        )
+        self.assertEqual(removed, Counter({2: 2}))
+
+        new, removed = self.mod.remove_clozes_by_number(text, {1, 3})
+        self.assertEqual(
+            new,
+            "-té, {{c2::-sion}}, or -tion are {{c2,4::feminine}}.",
+        )
+        self.assertEqual(removed, Counter({1: 2, 3: 2}))
+
+        new, removed = self.mod.remove_clozes_by_number(text, {1, 2, 3})
+        self.assertEqual(
+            new,
+            "-té, -sion, or -tion are {{c4::feminine}}.",
+        )
+        self.assertEqual(removed, Counter({1: 2, 2: 2, 3: 2}))
+
+        new, removed = self.mod.remove_clozes_by_number(text, {1, 2, 3, 4})
+        self.assertEqual(new, "-té, -sion, or -tion are feminine.")
+        self.assertEqual(removed, Counter({1: 2, 2: 2, 3: 2, 4: 1}))
+
+    def test_multi_cloze_preserves_hint_and_case_until_all_removed(self):
+        text = "{{C1,2::feminine::gender}}"
+        new, removed = self.mod.remove_clozes_by_number(text, {1})
+        self.assertEqual(new, "{{C2::feminine::gender}}")
+        self.assertEqual(removed, Counter({1: 1}))
+
+        new, removed = self.mod.remove_clozes_by_number(text, {1, 2})
+        self.assertEqual(new, "feminine")
+        self.assertEqual(removed, Counter({1: 1, 2: 1}))
+
+    def test_multi_cloze_nested_and_mathjax(self):
+        new, removed = self.mod.remove_clozes_by_number(
+            r"\({{c1,2::\frac{a}{b}::hint}}\)", {1}
+        )
+        self.assertEqual(new, r"\({{c2::\frac{a}{b}::hint}}\)")
+        self.assertEqual(removed, Counter({1: 1}))
+
+        new, removed = self.mod.remove_clozes_by_number(
+            "{{c1,2::outer {{c2::inner}}::h}}", {2}
+        )
+        self.assertEqual(new, "{{c1::outer inner::h}}")
+        self.assertEqual(removed, Counter({2: 2}))
+
+    def test_multi_cloze_ai_hints_and_malformed_opener(self):
+        fields = [
+            '{{c1,2::a}}<div class="ai-hints-json">{"c1": {}, "c2": {}}</div>',
+            "{{c2,3::unclosed",
+        ]
+        new_fields, removed = self.mod.remove_cloze_numbers_from_fields(
+            fields, {2}
+        )
+        self.assertEqual(
+            new_fields[0],
+            '{{c1::a}}<div class="ai-hints-json">{"c1": {}, "c2": {}}</div>',
+        )
+        self.assertEqual(removed, Counter({2: 1}))
+
+        fields2 = [
+            '{{c1,2::a}}<div class="ai-hints-json">{"c1": {}, "c2": {}}</div>',
+        ]
+        new_fields2, removed2 = self.mod.remove_cloze_numbers_from_fields(
+            fields2, {2}
+        )
+        self.assertIn('"c1"', new_fields2[0])
+        self.assertNotIn('"c2"', new_fields2[0])
+        self.assertEqual(removed2, Counter({2: 1}))
+
 if __name__ == "__main__":
     unittest.main()

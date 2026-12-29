@@ -160,6 +160,16 @@ def _backend_mode() -> str:
         return "python"
     return "javascript"
 
+
+def _multi_cloze_removal_mode() -> str:
+    mode = _addon_config().get("multi_cloze_removal_mode")
+    if isinstance(mode, str):
+        mode = mode.lower()
+        if mode in {"whole", "individual"}:
+            return mode
+    return "whole"
+
+
 def _review_contexts() -> Tuple[type, ...]:
     contexts: List[type] = []
     if Reviewer is not None:
@@ -230,6 +240,7 @@ def inject_editor_script(web_content: "WebContent", context: Any):
             "process_clozes_inside_mathjax", True
         ),
         "backendMode": _backend_mode(),
+        "multiClozeRemovalMode": _multi_cloze_removal_mode(),
         "reviewClozeFieldNames": _review_cloze_field_names(context),
     }
     should_inject = isinstance(context, Editor)

@@ -85,6 +85,14 @@ Cursor-aware, nested-safe cloze remover with native undo
     return config.processClozesInsideMathjax !== false;
   }
 
+  function getMultiClozeRemovalMode() {
+    const config = getRemoveClozesConfig();
+    const mode = typeof config.multiClozeRemovalMode === "string"
+      ? config.multiClozeRemovalMode.toLowerCase()
+      : "";
+    return mode === "individual" ? "individual" : "whole";
+  }
+
   function getConfiguredHotkey() {
     const config = getRemoveClozesConfig();
     return typeof config.hotkey === "string" && config.hotkey.trim()
@@ -642,9 +650,25 @@ Cursor-aware, nested-safe cloze remover with native undo
     let i = 0;
     while (i < text.length) {
       if (text.toLowerCase().startsWith("{{c", i)) {
-        const mm = text.slice(i).match(/^\{\{c(\d+)::/i);
+        const mm = text.slice(i).match(/^\{\{(c)(\d+(?:,\d+)*)::/i);
         if (mm) {
           const start = i;
+          const cPrefix = mm[1];
+          const numbersStart = start + 3;
+          const numbersEnd = numbersStart + mm[2].length;
+          const rawList = mm[2].split(",");
+          const clozeNumbers = [];
+          let numOffset = numbersStart;
+          for (const raw of rawList) {
+            clozeNumbers.push({
+              num: parseInt(raw, 10),
+              raw,
+              start: numOffset,
+              end: numOffset + raw.length,
+            });
+            numOffset += raw.length + 1;
+          }
+          const clozeNums = clozeNumbers.map((entry) => entry.num);
           let j = i + mm[0].length;
           let depth = 0;
           let hintStart = null;
@@ -657,10 +681,15 @@ Cursor-aware, nested-safe cloze remover with native undo
             if (depth === 0 && text.startsWith("}}", j)) {
               ranges.push({
                 openStart: start,
+                cPrefix,
+                numbersStart,
+                numbersEnd,
                 textStart: start + mm[0].length,
                 textEnd: hintStart !== null ? hintStart : j,
                 closeEnd: j + 2,
-                clozeNum: parseInt(mm[1], 10),
+                clozeNum: clozeNums[0],
+                clozeNums,
+                clozeNumbers,
               });
               // Do not jump i to j+1, because it will skip entirely any clozes
               // inside this cloze!
@@ -685,6 +714,68 @@ Cursor-aware, nested-safe cloze remover with native undo
     const candidates = all.filter(r => pos >= r.openStart && pos <= r.closeEnd);
     if (!candidates.length) return null;
     return candidates.reduce((a, b) => (b.closeEnd - b.openStart < a.closeEnd - a.openStart ? b : a));
+  }
+
+  function getClozeNumbersFromBounds(bounds) {
+    if (!bounds) return [];
+    if (Array.isArray(bounds.clozeNums) && bounds.clozeNums.length) {
+      return bounds.clozeNums.slice();
+    }
+    return bounds.clozeNum ? [bounds.clozeNum] : [];
+  }
+
+  function resolveMultiClozeEdit(bounds, minPos, maxPos, mode) {
+    if (!bounds) return { action: "noop", removedNums: [] };
+    const allNums = getClozeNumbersFromBounds(bounds);
+    const entries = Array.isArray(bounds.clozeNumbers) ? bounds.clozeNumbers : [];
+    const effectiveMode = mode || getMultiClozeRemovalMode();
+
+    if (effectiveMode !== "individual" || entries.length <= 1) {
+      return { action: "unwrap", removedNums: allNums };
+    }
+
+    if (minPos === maxPos) {
+      const hitIndex = entries.findIndex(
+        (entry) => minPos >= entry.start && minPos <= entry.end
+      );
+      if (hitIndex === -1) {
+        return { action: "unwrap", removedNums: allNums };
+      }
+      const remaining = entries.filter((_, idx) => idx !== hitIndex);
+      if (!remaining.length) {
+        return { action: "unwrap", removedNums: allNums };
+      }
+      return {
+        action: "rewrite-numbers",
+        newNumbersText: remaining.map((entry) => entry.raw).join(","),
+        removedNums: [entries[hitIndex].num],
+      };
+    }
+
+    if (minPos >= bounds.openStart && maxPos <= bounds.textStart) {
+      const selectedIndices = [];
+      entries.forEach((entry, idx) => {
+        if (minPos < entry.end && maxPos > entry.start) {
+          selectedIndices.push(idx);
+        }
+      });
+      if (!selectedIndices.length) {
+        return { action: "noop", removedNums: [] };
+      }
+      const selectedSet = new Set(selectedIndices);
+      const remaining = entries.filter((_, idx) => !selectedSet.has(idx));
+      const removedNums = selectedIndices.map((idx) => entries[idx].num);
+      if (!remaining.length) {
+        return { action: "unwrap", removedNums: allNums };
+      }
+      return {
+        action: "rewrite-numbers",
+        newNumbersText: remaining.map((entry) => entry.raw).join(","),
+        removedNums,
+      };
+    }
+
+    return { action: "unwrap", removedNums: allNums };
   }
 
   // ==========================================
@@ -745,11 +836,13 @@ Cursor-aware, nested-safe cloze remover with native undo
 
     let updated = false;
     for (const range of ranges) {
-      if (!range.clozeNum) continue;
-      const key = "c" + range.clozeNum;
-      if (!data.hasOwnProperty(key) && deletedHintsHistory.hasOwnProperty(key)) {
-        data[key] = deletedHintsHistory[key];
-        updated = true;
+      for (const clozeNum of getClozeNumbersFromBounds(range)) {
+        if (!clozeNum) continue;
+        const key = "c" + clozeNum;
+        if (!data.hasOwnProperty(key) && deletedHintsHistory.hasOwnProperty(key)) {
+          data[key] = deletedHintsHistory[key];
+          updated = true;
+        }
       }
     }
 
@@ -763,6 +856,23 @@ Cursor-aware, nested-safe cloze remover with native undo
         container.appendChild(aiHintsDiv);
       }
       aiHintsDiv.textContent = JSON.stringify(data, null, 2);
+    }
+  }
+
+  function removeUnusedAiHints(container, candidateNums) {
+    if (!container || !Array.isArray(candidateNums) || !candidateNums.length) return;
+    const remainingNums = new Set();
+    const ranges = findAllClozeRanges(getEditableSourceText(container));
+    for (const range of ranges) {
+      for (const num of getClozeNumbersFromBounds(range)) {
+        remainingNums.add(num);
+      }
+    }
+    const seen = new Set();
+    for (const num of candidateNums) {
+      if (!num || seen.has(num) || remainingNums.has(num)) continue;
+      seen.add(num);
+      removeAiHint(container, num);
     }
   }
 
@@ -825,9 +935,7 @@ Cursor-aware, nested-safe cloze remover with native undo
 
           mathjax.replaceWith(newEl);
           stripRenderedMathjax(container);
-          if (bounds.clozeNum) {
-            removeAiHint(container, bounds.clozeNum);
-          }
+          removeUnusedAiHints(container, getClozeNumbersFromBounds(bounds));
           return true;
         }
       }
@@ -837,10 +945,70 @@ Cursor-aware, nested-safe cloze remover with native undo
       return false;
     }
     stripRenderedMathjax(container);
-    if (bounds.clozeNum) {
-      removeAiHint(container, bounds.clozeNum);
-    }
+    removeUnusedAiHints(container, getClozeNumbersFromBounds(bounds));
     return true;
+  }
+
+  function replaceClozeNumbersInContainer(container, bounds, newNumbersText, removedNums) {
+    const { openStart, numbersStart, numbersEnd } = bounds;
+    const processClozesInsideMathjax = getProcessClozesInsideMathjax();
+
+    const startInfo = mapSourceIndexToNodeOffset(container, openStart);
+    const mathjax = processClozesInsideMathjax ? getClosestMatchingNode(startInfo.node, "anki-mathjax") : null;
+    if (mathjax) {
+      const formula = mathjax.getAttribute("data-formula") || mathjax.getAttribute("data-mathjax") || "";
+      const source = getEditableSourceText(container);
+      const fullRepr = mathjax.classList.contains("mjx-block")
+                       ? "\\[" + formula + "\\]"
+                       : "\\(" + formula + "\\)";
+      const mjIdx = source.indexOf(fullRepr, Math.max(0, openStart - fullRepr.length - 10));
+
+      if (mjIdx !== -1) {
+        const formulaContentStartInSource = mjIdx + 2;
+        const relNumStart = numbersStart - formulaContentStartInSource;
+        const relNumEnd = numbersEnd - formulaContentStartInSource;
+
+        if (relNumStart >= 0 && relNumEnd <= formula.length) {
+          const newFormula = formula.slice(0, relNumStart) +
+                             newNumbersText +
+                             formula.slice(relNumEnd);
+
+          const newEl = mathjax.cloneNode(true);
+          newEl.setAttribute("data-formula", newFormula);
+          if (newEl.hasAttribute("data-mathjax")) newEl.setAttribute("data-mathjax", newFormula);
+          newEl.innerHTML = "";
+          if (newEl.textContent === formula) newEl.textContent = newFormula;
+
+          mathjax.replaceWith(newEl);
+          stripRenderedMathjax(container);
+          removeUnusedAiHints(container, removedNums);
+          return true;
+        }
+      }
+    }
+
+    const numStartPos = mapSourceIndexToNodeOffset(container, numbersStart, false);
+    const numEndPos = mapSourceIndexToNodeOffset(container, numbersEnd, true);
+    const numRange = document.createRange();
+    numRange.setStart(numStartPos.node, numStartPos.offset);
+    numRange.setEnd(numEndPos.node, numEndPos.offset);
+    numRange.deleteContents();
+    numRange.insertNode(document.createTextNode(newNumbersText));
+    if (container.normalize) {
+      container.normalize();
+    }
+    stripRenderedMathjax(container);
+    removeUnusedAiHints(container, removedNums);
+    return true;
+  }
+
+  function applySingleClozeEditInContainer(container, bounds, minPos, maxPos) {
+    const edit = resolveMultiClozeEdit(bounds, minPos, maxPos);
+    if (edit.action === "noop") return false;
+    if (edit.action === "rewrite-numbers") {
+      return replaceClozeNumbersInContainer(container, bounds, edit.newNumbersText, edit.removedNums);
+    }
+    return replaceClozeByBoundsInContainer(container, bounds);
   }
 
   function removeClozeRangesFromContainer(container, ranges) {
@@ -871,7 +1039,7 @@ Cursor-aware, nested-safe cloze remover with native undo
     if (minPos === maxPos) {
       const bounds = findInnermostClozeAt(text, minPos);
       if (!bounds) return false;
-      return replaceClozeByBoundsInContainer(container, bounds);
+      return applySingleClozeEditInContainer(container, bounds, minPos, maxPos);
     }
 
     const ranges = findAllClozeRanges(text).filter(
@@ -880,7 +1048,7 @@ Cursor-aware, nested-safe cloze remover with native undo
     if (!ranges.length) {
       const fallback = findInnermostClozeAt(text, minPos);
       if (!fallback) return false;
-      return replaceClozeByBoundsInContainer(container, fallback);
+      return applySingleClozeEditInContainer(container, fallback, minPos, maxPos);
     }
 
     return removeClozeRangesFromContainer(container, ranges);
@@ -935,9 +1103,8 @@ Cursor-aware, nested-safe cloze remover with native undo
             if (newEl.textContent === formula) newEl.textContent = newFormula;
             
             mathjax.replaceWith(newEl);
-            if (next.clozeNum) {
-              removedClozeNums.push(next.clozeNum);
-              removeAiHint(container, next.clozeNum);
+            for (const num of getClozeNumbersFromBounds(next)) {
+              removedClozeNums.push(num);
             }
             continue;
           }
@@ -948,14 +1115,14 @@ Cursor-aware, nested-safe cloze remover with native undo
       if (!unwrapClozeInContainerByBounds(container, next)) {
         break;
       }
-      if (next.clozeNum) {
-        removedClozeNums.push(next.clozeNum);
-        removeAiHint(container, next.clozeNum);
+      for (const num of getClozeNumbersFromBounds(next)) {
+        removedClozeNums.push(num);
       }
     }
 
     if (removedClozeNums.length > 0) {
       stripRenderedMathjax(container);
+      removeUnusedAiHints(container, removedClozeNums);
     }
 
     return removedClozeNums;
@@ -1160,6 +1327,125 @@ Cursor-aware, nested-safe cloze remover with native undo
     return true;
   }
 
+  function replaceClozeNumbersByBounds(root, editable, bounds, newNumbersText) {
+    const { openStart, numbersStart, numbersEnd } = bounds;
+    const processClozesInsideMathjax = getProcessClozesInsideMathjax();
+
+    const startInfo = mapSourceIndexToNodeOffset(editable, openStart, false);
+    const mathjax = processClozesInsideMathjax ? getClosestMatchingNode(startInfo.node, "anki-mathjax") : null;
+    if (mathjax) {
+      const formula = mathjax.getAttribute("data-formula") || mathjax.getAttribute("data-mathjax") || "";
+      const source = getEditableSourceText(editable);
+      const fullRepr = mathjax.classList.contains("mjx-block")
+                       ? "\\[" + formula + "\\]"
+                       : "\\(" + formula + "\\)";
+      const mjIdx = source.indexOf(fullRepr, Math.max(0, openStart - fullRepr.length - 10));
+
+      if (mjIdx !== -1) {
+        const formulaContentStartInSource = mjIdx + 2;
+        const relNumStart = numbersStart - formulaContentStartInSource;
+        const relNumEnd = numbersEnd - formulaContentStartInSource;
+
+        if (relNumStart >= 0 && relNumEnd <= formula.length) {
+          const newFormula = formula.slice(0, relNumStart) +
+                             newNumbersText +
+                             formula.slice(relNumEnd);
+
+          const newEl = mathjax.cloneNode(true);
+          newEl.setAttribute("data-formula", newFormula);
+          if (newEl.hasAttribute("data-mathjax")) newEl.setAttribute("data-mathjax", newFormula);
+          newEl.innerHTML = "";
+          if (newEl.textContent === formula) newEl.textContent = newFormula;
+
+          const range = document.createRange();
+          range.setStartBefore(mathjax);
+          range.setEndAfter(mathjax);
+
+          const sel = getRootSelection(root);
+          sel.removeAllRanges();
+          sel.addRange(range);
+
+          if (canUseCommand("insertHTML")) {
+            document.execCommand("insertHTML", false, newEl.outerHTML);
+          } else {
+            mathjax.replaceWith(newEl);
+          }
+          return true;
+        }
+      }
+    }
+
+    const numStartPos = mapSourceIndexToNodeOffset(editable, numbersStart, false);
+    const numEndPos = mapSourceIndexToNodeOffset(editable, numbersEnd, true);
+
+    const numRange = document.createRange();
+    numRange.setStart(numStartPos.node, numStartPos.offset);
+    numRange.setEnd(numEndPos.node, numEndPos.offset);
+
+    const editSel = getRootSelection(root);
+    if (!editSel) return false;
+    editSel.removeAllRanges();
+    editSel.addRange(numRange);
+
+    if (canUseCommand("insertText")) {
+      document.execCommand("insertText", false, newNumbersText);
+      collapseSelectionToEnd(editSel);
+    } else if (canUseCommand("insertHTML")) {
+      document.execCommand("insertHTML", false, newNumbersText);
+      collapseSelectionToEnd(editSel);
+    } else {
+      numRange.deleteContents();
+      const textNode = document.createTextNode(newNumbersText);
+      numRange.insertNode(textNode);
+      numRange.setStartAfter(textNode);
+      numRange.collapse(true);
+      editSel.removeAllRanges();
+      editSel.addRange(numRange);
+    }
+
+    return true;
+  }
+
+  function applySingleClozeEditInEditable(root, editable, bounds, minPos, maxPos) {
+    const edit = resolveMultiClozeEdit(bounds, minPos, maxPos);
+    if (edit.action === "noop") return false;
+    if (edit.action === "rewrite-numbers") {
+      if (!replaceClozeNumbersByBounds(root, editable, bounds, edit.newNumbersText)) {
+        return false;
+      }
+      removeUnusedAiHints(editable, edit.removedNums);
+      return true;
+    }
+    if (!replaceClozeByBounds(root, editable, bounds)) {
+      return false;
+    }
+    removeUnusedAiHints(editable, edit.removedNums);
+    return true;
+  }
+
+  function applySingleClozeEditInTextarea(textarea, bounds, minPos, maxPos) {
+    const edit = resolveMultiClozeEdit(bounds, minPos, maxPos);
+    if (edit.action === "noop") return false;
+    const text = textarea.value;
+    if (edit.action === "rewrite-numbers") {
+      textarea.value =
+        text.slice(0, bounds.numbersStart) +
+        edit.newNumbersText +
+        text.slice(bounds.numbersEnd);
+      textarea.selectionStart = textarea.selectionEnd =
+        bounds.numbersStart + edit.newNumbersText.length;
+      return true;
+    }
+    const content = text.slice(bounds.textStart, bounds.textEnd);
+    textarea.value =
+      text.slice(0, bounds.openStart) +
+      content +
+      text.slice(bounds.closeEnd);
+    textarea.selectionStart = textarea.selectionEnd =
+      bounds.openStart + content.length;
+    return true;
+  }
+
   function removeClozeAtCursor() {
     const root = getActiveRoot();
     const editable = getEditableDiv(root);
@@ -1169,44 +1455,40 @@ Cursor-aware, nested-safe cloze remover with native undo
 
     if (editable.focus) editable.focus();
 
+    if (editable.tagName === "TEXTAREA") {
+      const minPos = Math.min(editable.selectionStart, editable.selectionEnd);
+      const maxPos = Math.max(editable.selectionStart, editable.selectionEnd);
+      const bounds = findInnermostClozeAt(editable.value, minPos);
+      if (!bounds) return;
+      if (!applySingleClozeEditInTextarea(editable, bounds, minPos, maxPos)) return;
+      notifyInput(editable);
+      return;
+    }
+
     const sel = root.getSelection ? root.getSelection() : document.getSelection();
     if (!sel || sel.rangeCount === 0) return;
 
     let range = sel.getRangeAt(0);
-
-    // Collapse selection to start to avoid deleting parent cloze when nested
+    let minPos;
+    let maxPos;
     if (!range.collapsed) {
-      const tmp = range.cloneRange();
-      tmp.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(tmp);
-      range = tmp;
+      const startIndex = getSourceIndexForBoundary(editable, range.startContainer, range.startOffset);
+      const endIndex = getSourceIndexForBoundary(editable, range.endContainer, range.endOffset);
+      if (startIndex < 0 || endIndex < 0) return;
+      minPos = Math.min(startIndex, endIndex);
+      maxPos = Math.max(startIndex, endIndex);
+    } else {
+      const pos = getCursorIndexInSource(editable, sel);
+      if (pos < 0) return;
+      minPos = pos;
+      maxPos = pos;
     }
 
-    const pos = editable.tagName === "TEXTAREA" ? editable.selectionStart : getCursorIndexInSource(editable, sel);
-    if (pos < 0) return;
-
-    const text = editable.tagName === "TEXTAREA" ? editable.value : getEditableSourceText(editable);
-    const bounds = findInnermostClozeAt(text, pos);
+    const text = getEditableSourceText(editable);
+    const bounds = findInnermostClozeAt(text, minPos);
     if (!bounds) return;
 
-    if (editable.tagName === "TEXTAREA") {
-      const start = bounds.openStart;
-      const end = bounds.closeEnd;
-      const content = text.slice(bounds.textStart, bounds.textEnd);
-      
-      // Standard textarea replacement
-      const before = editable.value.slice(0, start);
-      const after = editable.value.slice(end);
-      editable.value = before + content + after;
-      editable.selectionStart = editable.selectionEnd = start + content.length;
-    } else {
-      const replaced = replaceClozeByBounds(root, editable, bounds);
-      if (!replaced) return;
-      if (bounds.clozeNum) {
-        removeAiHint(editable, bounds.clozeNum);
-      }
-    }
+    if (!applySingleClozeEditInEditable(root, editable, bounds, minPos, maxPos)) return;
 
     // Notify Anki
     notifyInput(editable);
@@ -1369,13 +1651,16 @@ Cursor-aware, nested-safe cloze remover with native undo
     const text = getEditableSourceText(editable);
     const ranges = findAllClozeRanges(text);
     if (!ranges.length) return false;
-    if (ranges.length > 1 && sel) {
+    if (sel) {
       const pos = getCursorIndexInSource(editable, sel);
       const innermost = pos >= 0 ? findInnermostClozeAt(text, pos) : null;
-      if (innermost) {
-        if (!replaceClozeByBounds(root, editable, innermost)) return false;
-        if (innermost.clozeNum) removeAiHint(editable, innermost.clozeNum);
-        return true;
+      const isIndividualMulti =
+        innermost &&
+        getMultiClozeRemovalMode() === "individual" &&
+        Array.isArray(innermost.clozeNumbers) &&
+        innermost.clozeNumbers.length > 1;
+      if (innermost && (ranges.length > 1 || isIndividualMulti)) {
+        return applySingleClozeEditInEditable(root, editable, innermost, pos, pos);
       }
     }
     return removeAllClozesFromEditable(root, editable);
@@ -1406,25 +1691,20 @@ Cursor-aware, nested-safe cloze remover with native undo
       const start = editable.selectionStart;
       const end = editable.selectionEnd;
       if (start === end) {
-        // Collapsed cursor: multiple clozes + cursor inside one ->
-        // remove only that cloze; otherwise remove all in the field.
+        // Collapsed cursor: multiple clozes (or individual mode on a multi-cloze)
+        // + cursor inside one -> edit only that cloze; otherwise remove all in the field.
         const ranges = findAllClozeRanges(editable.value);
-        if (ranges.length > 1) {
-          const innermost = findInnermostClozeAt(editable.value, start);
-          if (innermost) {
-            const content = editable.value.slice(
-              innermost.textStart,
-              innermost.textEnd
-            );
-            editable.value =
-              editable.value.slice(0, innermost.openStart) +
-              content +
-              editable.value.slice(innermost.closeEnd);
-            editable.selectionStart = editable.selectionEnd =
-              innermost.openStart + content.length;
+        const innermost = findInnermostClozeAt(editable.value, start);
+        const isIndividualMulti =
+          innermost &&
+          getMultiClozeRemovalMode() === "individual" &&
+          Array.isArray(innermost.clozeNumbers) &&
+          innermost.clozeNumbers.length > 1;
+        if (innermost && (ranges.length > 1 || isIndividualMulti)) {
+          if (applySingleClozeEditInTextarea(editable, innermost, start, start)) {
             notifyInput(editable);
-            return;
           }
+          return;
         }
         if (removeAllClozesFromTextarea(editable)) {
           notifyInput(editable);
@@ -1432,19 +1712,27 @@ Cursor-aware, nested-safe cloze remover with native undo
         return;
       }
       
-      const selectionText = editable.value.slice(start, end);
+      const minPos = Math.min(start, end);
+      const maxPos = Math.max(start, end);
+      const selectionText = editable.value.slice(minPos, maxPos);
       const tmpDiv = document.createElement("div");
       tmpDiv.textContent = selectionText;
       
       const removedClozeNums = removeAllClozesFromContainer(tmpDiv);
-      if (!removedClozeNums || !removedClozeNums.length) return;
+      if (!removedClozeNums || !removedClozeNums.length) {
+        const fallback = findInnermostClozeAt(editable.value, minPos);
+        if (fallback && applySingleClozeEditInTextarea(editable, fallback, minPos, maxPos)) {
+          notifyInput(editable);
+        }
+        return;
+      }
       
-      const before = editable.value.slice(0, start);
-      const after = editable.value.slice(end);
+      const before = editable.value.slice(0, minPos);
+      const after = editable.value.slice(maxPos);
       const newContent = tmpDiv.textContent;
       editable.value = before + newContent + after;
-      editable.selectionStart = start;
-      editable.selectionEnd = start + newContent.length;
+      editable.selectionStart = minPos;
+      editable.selectionEnd = minPos + newContent.length;
       
       notifyInput(editable);
       return;
@@ -1481,10 +1769,6 @@ Cursor-aware, nested-safe cloze remover with native undo
     const removedClozeNums = removeAllClozesFromContainer(tmpDiv);
     if (!removedClozeNums || !removedClozeNums.length) return;
 
-    for (const clozeNum of removedClozeNums) {
-      removeAiHint(editable, clozeNum);
-    }
-
     const replacementHTML = serializeReplacementHTML(tmpDiv);
     const editSel = getRootSelection(root);
     if (!editSel) return;
@@ -1506,6 +1790,8 @@ Cursor-aware, nested-safe cloze remover with native undo
         editSel.addRange(range);
       }
     }
+
+    removeUnusedAiHints(editable, removedClozeNums);
 
     // Notify Anki
     notifyInput(editable);
@@ -1610,6 +1896,9 @@ Cursor-aware, nested-safe cloze remover with native undo
   window._RemoveClozesTestAPI = {
     findAllClozeRanges,
     findInnermostClozeAt,
+    getMultiClozeRemovalMode,
+    resolveMultiClozeEdit,
+    removeClozesInContainerBySelection,
     getEditableSourceText,
     getCursorIndexInSource,
     mapSourceIndexToNodeOffset,

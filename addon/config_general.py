@@ -4,6 +4,7 @@ def create_general_tab(dialog) -> QWidget:
     tab = QWidget()
     layout = QVBoxLayout()
     backend_mode = dialog._normalized_backend_mode()
+    multi_cloze_mode = dialog._normalized_multi_cloze_mode()
 
     # Hotkey
     hotkey_layout = QHBoxLayout()
@@ -56,6 +57,29 @@ def create_general_tab(dialog) -> QWidget:
     )
     backend_layout.addWidget(dialog.backend_mode_combo)
     layout.addLayout(backend_layout)
+
+    # Multi-cloze removal mode (editor cursor/selection behavior)
+    multi_cloze_layout = QHBoxLayout()
+    multi_cloze_layout.addWidget(QLabel("Multi-cloze removal:"))
+    dialog.multi_cloze_mode_combo = QComboBox()
+    dialog.multi_cloze_mode_combo.addItem(
+        "Remove entire multi-cloze (single unit)", "whole"
+    )
+    dialog.multi_cloze_mode_combo.addItem(
+        "Remove individual numbers at cursor/selection", "individual"
+    )
+    dialog.multi_cloze_mode_combo.setToolTip(
+        "Controls editor cursor/selection removal on multi-clozes like {{c1,2,3::text}}.\n"
+        "• Single unit: always removes the entire cloze markup.\n"
+        "• Individual numbers: cursor on/adjacent to a number, or selecting numbers/commas "
+        "in the opener, removes only those numbers; otherwise removes the entire cloze.\n"
+        "Card Browser bulk/automatic removal always removes only the targeted cloze numbers."
+    )
+    dialog.multi_cloze_mode_combo.setCurrentIndex(
+        max(0, dialog.multi_cloze_mode_combo.findData(multi_cloze_mode))
+    )
+    multi_cloze_layout.addWidget(dialog.multi_cloze_mode_combo)
+    layout.addLayout(multi_cloze_layout)
 
     layout.addStretch()
     tab.setLayout(layout)

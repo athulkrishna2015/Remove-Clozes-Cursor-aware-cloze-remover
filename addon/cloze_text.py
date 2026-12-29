@@ -4,8 +4,12 @@
 This module intentionally has no Anki/Qt imports so it can be unit tested
 outside Anki, mirroring the behaviour of ``web/editor.js``:
 
-- ``{{cN::text}}`` and ``{{CN::text}}`` are both recognised.
+- ``{{cN::text}}``, ``{{CN::text}}``, and multi-cloze syntax
+  ``{{c1,2,3::text}}`` are all recognised.
 - ``{{cN::text::hint}}`` keeps only ``text`` when the cloze is removed.
+- For multi-clozes, removing only a subset of the cloze numbers keeps the
+  remaining numbers, the enclosed text, and any ``::hint``; the entire
+  cloze markup (including any hint) is removed only when no numbers remain.
 - Nested clozes are handled: removing the outer cloze keeps inner cloze
   markup, removing the inner cloze keeps the outer markup.
 - Braces belonging to MathJax/TeX groups (``\\text{...}``) do not close a
@@ -24,7 +28,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Iterable, List, Optional, Sequence, Set, Tuple
 
-_CLOZE_OPEN_RE = re.compile(r"\{\{c(\d+)::", re.IGNORECASE)
+_CLOZE_OPEN_RE = re.compile(r"\{\{(c)(\d+(?:,\d+)*)::", re.IGNORECASE)
 _AI_HINTS_DIV_RE = re.compile(
     r"<div\b[^>]*\bclass\s*=\s*"
     r"(?:\"[^\"]*\bai-hints-json\b[^\"]*\"|'[^']*\bai-hints-json\b[^']*')"
@@ -37,20 +41,25 @@ _MATHJAX_CLOSERS = ("\\)", "\\]")
 
 @dataclass(frozen=True)
 class ClozeRange:
-    """Locations of one ``{{cN::text::hint}}`` occurrence in a string."""
+    """Locations of one ``{{cN::text::hint}}`` or ``{{c1,2::text::hint}}`` occurrence."""
 
     open_start: int
     text_start: int
     text_end: int  # start of ``::hint`` or of the closing ``}}``
     close_end: int
-    cloze_num: int
+    cloze_nums: Tuple[int, ...]
     hint_start: Optional[int] = None
+
+    @property
+    def cloze_num(self) -> int:
+        return self.cloze_nums[0]
 
 
 class _Frame:
     __slots__ = (
         "kind",
-        "cloze_num",
+        "cloze_nums",
+        "removed_nums",
         "open_start",
         "text_start",
         "hint_start",
@@ -63,7 +72,8 @@ class _Frame:
     def __init__(
         self,
         kind: str,
-        cloze_num: int = 0,
+        cloze_nums: Tuple[int, ...] = (),
+        removed_nums: Tuple[int, ...] = (),
         open_start: int = -1,
         text_start: int = -1,
         removing: bool = False,
@@ -71,7 +81,8 @@ class _Frame:
         opened_while_suppressed: bool = False,
     ) -> None:
         self.kind = kind  # "cloze" or "brace"
-        self.cloze_num = cloze_num
+        self.cloze_nums = cloze_nums
+        self.removed_nums = removed_nums
         self.open_start = open_start
         self.text_start = text_start
         self.hint_start: Optional[int] = None
@@ -104,10 +115,11 @@ def _scan_ranges(text: str, brace_aware: bool) -> Tuple[List[ClozeRange], int]:
         if text.startswith("{{", i):
             match = _CLOZE_OPEN_RE.match(text, i)
             if match:
+                cloze_nums = tuple(int(part) for part in match.group(2).split(","))
                 stack.append(
                     _Frame(
                         "cloze",
-                        cloze_num=int(match.group(1)),
+                        cloze_nums=cloze_nums,
                         open_start=i,
                         text_start=match.end(),
                         opened_in_mathjax=in_mathjax,
@@ -153,7 +165,7 @@ def _scan_ranges(text: str, brace_aware: bool) -> Tuple[List[ClozeRange], int]:
                         if frame.hint_start is not None
                         else i,
                         close_end=i + 2,
-                        cloze_num=frame.cloze_num,
+                        cloze_nums=frame.cloze_nums,
                         hint_start=frame.hint_start,
                     )
                 )
@@ -195,7 +207,11 @@ def find_all_cloze_ranges(text: str) -> List[ClozeRange]:
 
 
 def count_clozes_in_text(text: str) -> Counter:
-    return Counter(r.cloze_num for r in find_all_cloze_ranges(text))
+    counts: Counter = Counter()
+    for r in find_all_cloze_ranges(text):
+        for num in dict.fromkeys(r.cloze_nums):
+            counts[num] += 1
+    return counts
 
 
 def count_clozes_in_fields(fields: Sequence[str]) -> Counter:
@@ -232,14 +248,26 @@ def _build_removal(
         if text.startswith("{{", i):
             match = _CLOZE_OPEN_RE.match(text, i)
             if match:
-                cloze_num = int(match.group(1))
-                removing = cloze_num in targets
+                c_prefix = match.group(1)
+                raw_nums = match.group(2).split(",")
+                cloze_nums = tuple(int(part) for part in raw_nums)
+                remaining_raw = [
+                    raw for raw, num in zip(raw_nums, cloze_nums) if num not in targets
+                ]
+                removed_nums = tuple(
+                    dict.fromkeys(num for num in cloze_nums if num in targets)
+                )
+                removing = bool(removed_nums) and not remaining_raw
                 if not removing and not _is_suppressed(stack):
-                    out.append(match.group(0))
+                    if removed_nums:
+                        out.append(f"{{{{{c_prefix}{','.join(remaining_raw)}::")
+                    else:
+                        out.append(match.group(0))
                 stack.append(
                     _Frame(
                         "cloze",
-                        cloze_num=cloze_num,
+                        cloze_nums=cloze_nums,
+                        removed_nums=removed_nums,
                         open_start=i,
                         text_start=match.end(),
                         removing=removing,
@@ -288,8 +316,9 @@ def _build_removal(
                 if not frame.removing and not _is_suppressed(stack):
                     out.append(pair)
                 stack.pop()
-                if frame.removing and not frame.opened_while_suppressed:
-                    removed[frame.cloze_num] += 1
+                if frame.removed_nums and not frame.opened_while_suppressed:
+                    for num in frame.removed_nums:
+                        removed[num] += 1
                 i += 2
                 continue
             if brace_aware and stack and stack[-1].kind == "brace":
@@ -312,11 +341,15 @@ def _build_removal(
 def remove_clozes_by_number(
     text: str, target_numbers: Iterable[int]
 ) -> Tuple[str, Counter]:
-    """Remove every cloze whose number is in ``target_numbers``.
+    """Remove every cloze number in ``target_numbers``.
 
-    Returns ``(new_text, removed_counts_by_number)``. The cloze text is
-    kept; the ``{{cN::`` opener, any ``::hint`` and the closing ``}}``
-    are dropped. Malformed (unclosed) input is returned unchanged.
+    Returns ``(new_text, removed_counts_by_number)``. For single-number
+    clozes (or multi-clozes where every number is targeted), the cloze
+    text is kept and the ``{{c...::`` opener, any ``::hint`` and the
+    closing ``}}`` are dropped. For multi-clozes where some numbers
+    remain, only the targeted numbers are removed from the opener while
+    keeping the remaining numbers, text, and hint intact. Malformed
+    (unclosed) input is returned unchanged.
     """
     targets = {int(num) for num in target_numbers}
     if not targets or not text or "{{c" not in text.lower():
@@ -395,7 +428,9 @@ def remove_cloze_numbers_from_fields(
         # A leftover (e.g. malformed/unclosed) opener also counts as
         # remaining, so its AI hint is not deleted from under it.
         for num in removed_total:
-            opener = re.compile(r"\{\{c%d::" % num, re.IGNORECASE)
+            opener = re.compile(
+                r"\{\{c(?:\d+,)*%d(?:,\d+)*::" % num, re.IGNORECASE
+            )
             if any(opener.search(field) for field in new_fields):
                 remaining.add(num)
         hint_numbers = [num for num in removed_total if num not in remaining]
