@@ -9,6 +9,7 @@ A powerful Anki editor enhancement that removes cloze formatting around the care
 - **Selection-Based**: Removes all clozes found within a selected block of text.
 - **MathJax Support**: Works inside MathJax elements (e.g., `\({{c1::text}}\)`). Handles complex MathJax with nested braces (`\text{...{...}}`) by using depth-aware parsing.
 - **Rendered MathJax Awareness**: Correctly targets clozes even when "MathJax Preview" is enabled. It escapes the Shadow DOM and maps the selection to the underlying TeX source automatically.
+- **Multi-Cloze Support**: Handles Anki's comma-separated multi-cloze syntax (e.g. `{{c1,2,3,4::feminine}}`) in the editor, MathJax, textarea, and Python backend paths. Editor removal can treat a multi-cloze as a single unit (default) or remove individual numbers at the cursor/selection — configurable in Config → General → *Multi-cloze removal*. Browser bulk/automatic removal always removes only the targeted numbers, preserving the rest, the text, and any hint.
 - **Nested-Safe**: Correctly handles nested `{{c1::...{{c2::...}}...}}` structures.
 - **Case-Insensitive**: Supports both `{{c1::...}}` and `{{C1::...}}`.
 - **Paste Strip**: Automatically removes cloze markup when pasting into non-cloze fields.
@@ -35,7 +36,7 @@ A powerful Anki editor enhancement that removes cloze formatting around the care
 
 ## Configuration
 Access the configuration via **Tools -> Add-ons -> Remove Clozes -> Config**.
-- **General Tab**: Change the hotkey, toggle paste-stripping, toggle MathJax processing, select Backend Mode (Auto/JavaScript/Python), and toggle the browser "Remove Clozes by Number" context-menu entries.
+- **General Tab**: Change the hotkey, toggle paste-stripping, toggle MathJax processing, select Backend Mode (Auto/JavaScript/Python), choose the Multi-cloze removal mode (entire multi-cloze as a single unit, or individual numbers at cursor/selection), and toggle the browser "Remove Clozes by Number" context-menu entries.
 - **Support Tab**: View QR codes for UPI, BTC, and ETH to support the developer. Includes an "I have donated" checkbox to disable automated update popups.
 - **Logs Tab**: View real-time log statements of editor actions and backend safe-mode steps.
 
@@ -52,6 +53,11 @@ If you find this add-on useful, please consider supporting its development:
   - Or switch Backend Mode to **Python** or **Auto**.
 
 ## Changelog
+### 3.2.0 (2026-12-30)
+- **Multi-cloze support (#3)**: Anki's comma-separated multi-cloze syntax (e.g. `{{c1,2,3,4::feminine}}`) is now recognised across the editor (JavaScript, MathJax, and textarea paths) and the Python backend. Selecting the whole sentence and removing clozes now strips the multi-cloze too, leaving just the text.
+- **Configurable editor removal mode**: Config → General → *Multi-cloze removal* chooses between removing the entire multi-cloze as a single unit (default) and removing individual numbers at the cursor/selection (cursor on/adjacent to a number, or selecting numbers/commas/`{{c`/`::` in the opener, removes only those numbers; otherwise the whole markup goes).
+- **Targeted browser removal**: Card Browser bulk removal and automatic per-card removal remove only the targeted cloze numbers from a multi-cloze, preserving the remaining numbers, enclosed text, and any hint; the markup is dropped entirely only when no numbers remain.
+
 ### 3.1.0 (2026-12-15)
 - **Fixed #1 — Hotkey default & migration**: The v3.0.1 default `Ctrl+Shift+R` conflicts with Anki's card-browser sidebar toggle, and the old-default migration re-applied on every config read, making the previous shortcut impossible to restore. The default reverts to `Ctrl+Alt+Shift+R`, and migration now runs **once** at startup (persisted marker): installs still storing exactly `Ctrl+Shift+R` are moved back, while any deliberately chosen hotkey is preserved thereafter.
 - **Backup editor shortcut**: `Ctrl+Shift+R` (configurable via the new *Backup hotkey* field in Config, like the primary) is additionally registered in the editor (Add/Edit and EFDRC review editing, via both Qt and the editor webview), alongside the configured primary. It is not registered in the card browser, where that combination is Anki's sidebar toggle.
