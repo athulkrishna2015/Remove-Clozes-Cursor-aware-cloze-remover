@@ -26,6 +26,8 @@ def load_browser_actions_module(config=None):
 
     qt = types.ModuleType("aqt.qt")
     qt.QAction = FakeQAction
+    qt.QShortcut = FakeShortcut
+    qt.QKeySequence = FakeKeySequence
     sys.modules["aqt.qt"] = qt
 
     addon_dir = Path(__file__).resolve().parents[1] / "addon"
@@ -91,6 +93,12 @@ class FakeAction:
         self._text = text
         self._data = None
 
+    def setShortcuts(self, shortcuts):
+        self._shortcuts = [s.sequence for s in shortcuts]
+
+    def shortcuts(self):
+        return list(getattr(self, "_shortcuts", []))
+
     def setEnabled(self, enabled):
         self.enabled = enabled
 
@@ -133,6 +141,20 @@ class FakeQAction:
 
     def setEnabled(self, enabled):
         self.enabled = enabled
+
+
+class FakeKeySequence:
+    def __init__(self, sequence):
+        self.sequence = sequence
+
+
+class FakeShortcut:
+    def __init__(self, key, parent=None, activated=None):
+        self.key = key
+        self.parent = parent
+        self.activated = _FakeSignal()
+        if activated is not None:
+            self.activated.connect(activated)
 
 
 class FakeMenu:
@@ -475,6 +497,63 @@ class BrowserActionsTests(unittest.TestCase):
         auto_action = cards_menu.added[1][0]
         auto_action.triggered.callbacks[0]()
         self.assertEqual(col.notes[1].fields, ["a {{c2::b}}"])
+
+    def test_hotkey_multiple_cards_removes_only_corresponding(self):
+        # >=2 selected cards: only each card corresponding cloze goes.
+        col, calls = self._corresponding_col(
+            {
+                1: FakeNote(1, ["{{c1::a}} {{c2::b}}"]),
+                2: FakeNote(2, ["{{c1::x}} {{c2::y}} {{c3::z}}"]),
+                3: FakeNote(3, ["{{c1::keep}}"]),
+            },
+            cards={101: (1, 0), 102: (2, 1)},
+        )
+        browser = types.SimpleNamespace(selected_cards=lambda: [101, 102])
+        self.assertTrue(self.mod._on_browser_hotkey(browser))
+        self.assertEqual(col.notes[1].fields, ["a {{c2::b}}"])
+        self.assertEqual(col.notes[2].fields, ["{{c1::x}} y {{c3::z}}"])
+        self.assertEqual(col.notes[3].fields, ["{{c1::keep}}"])
+        self.assertEqual(calls["checkpoint"], ["Remove Corresponding Clozes"])
+
+    def test_hotkey_single_card_removes_only_corresponding(self):
+        col, _calls = self._corresponding_col(
+            {1: FakeNote(1, ["{{c1::a}} {{c2::b}}"])},
+            cards={101: (1, 0)},
+        )
+        browser = types.SimpleNamespace(selected_cards=lambda: [101])
+        self.assertTrue(self.mod._on_browser_hotkey(browser))
+        self.assertEqual(col.notes[1].fields, ["a {{c2::b}}"])
+
+    def test_hotkey_notes_mode_opens_dialog(self):
+        col = sample_col()
+        self.mod.mw.col = col
+        dialog = FakeDialogFactory(None)  # cancel: wiring only
+        self.mod._default_dialog_factory = dialog
+        browser = types.SimpleNamespace(
+            selected_notes=lambda: [1, 3],
+            table=types.SimpleNamespace(is_notes_mode=lambda: True),
+        )
+        self.assertFalse(self.mod._on_browser_hotkey(browser))
+        self.assertEqual(dialog.calls[0]["total_notes"], 2)
+
+    def test_setup_browser_menus_registers_hotkeys(self):
+        col, _calls = self._corresponding_col(
+            {1: FakeNote(1, ["{{c1::a}} {{c2::b}}"])},
+            cards={101: (1, 0), 102: (1, 1)},
+        )
+        browser = types.SimpleNamespace(
+            form=types.SimpleNamespace(menu_Cards=FakeMenu(), menu_Notes=FakeMenu()),
+            selected_cards=lambda: [101, 102],
+        )
+        self.mod.setup_browser_menus(browser)
+        shortcuts = browser._remove_clozes_browser_shortcuts
+        self.assertEqual(
+            [s.key.sequence for s in shortcuts],
+            ["Ctrl+Alt+Shift+R", "Ctrl+Shift+R"],
+        )
+        # Activating a shortcut with 2 cards of one note removes both numbers.
+        shortcuts[0].activated.callbacks[0]()
+        self.assertEqual(col.notes[1].fields, ["a b"])
 
     def test_sidebar_menu_for_selected_tags_resolves_search_nodes(self):
         node1 = types.SimpleNamespace(query='tag:"parent"')

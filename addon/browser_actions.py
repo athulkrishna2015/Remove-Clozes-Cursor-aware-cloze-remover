@@ -14,6 +14,9 @@ Two flows share the actual text rewriting in :mod:`cloze_text`:
   removes only its own corresponding cloze number from its own note, so
   selecting the ``c1`` card of one note and the ``c2`` card of another
   removes ``c1`` from the first note and ``c2`` from the second only.
+ - Browser hotkey (primary and backup): removes only each selected
+  card's corresponding cloze from its own note (any selection size);
+  Notes mode opens the by-number dialog.
 """
 
 from __future__ import annotations
@@ -31,6 +34,28 @@ MODULE_ADDON = __name__.split(".")[0]
 MENU_ACTION_TEXT = "Remove Clozes by Number..."
 AUTO_MENU_ACTION_TEXT = "Remove Corresponding Clozes from Selected Cards"
 _PROGRESS_THRESHOLD = 200
+
+
+def configured_hotkey() -> str:
+    try:
+        config = mw.addonManager.getConfig(MODULE_ADDON) or {}
+    except Exception:
+        return "Ctrl+Alt+Shift+R"
+    hotkey = config.get("hotkey", "Ctrl+Alt+Shift+R") if isinstance(config, dict) else "Ctrl+Alt+Shift+R"
+    return hotkey.strip() if isinstance(hotkey, str) and hotkey.strip() else "Ctrl+Alt+Shift+R"
+
+
+def configured_backup_hotkey() -> str:
+    try:
+        config = mw.addonManager.getConfig(MODULE_ADDON) or {}
+    except Exception:
+        return "Ctrl+Shift+R"
+    backup = config.get("backup_hotkey", "Ctrl+Shift+R") if isinstance(config, dict) else "Ctrl+Shift+R"
+    return backup.strip() if isinstance(backup, str) and backup.strip() else "Ctrl+Shift+R"
+
+
+def _same_hotkey(first: str, second: str) -> bool:
+    return first.replace(" ", "").lower() == second.replace(" ", "").lower()
 
 
 # -- small helpers -----------------------------------------------------------
@@ -600,6 +625,23 @@ def start_remove_corresponding_clozes_for_cards(
     return True
 
 
+def _on_browser_hotkey(browser) -> bool:
+    """Browser hotkey dispatch (primary and backup hotkeys).
+
+    Cards mode: removes only each selected card's corresponding
+    cloze from its own note, regardless of selection size. Notes mode:
+    no individual cards are selected, so open the by-number dialog
+    for the selected notes.
+    """
+    if not _menu_enabled():
+        return False
+    logger.log("Card-browser hotkey invoked (primary/backup dispatch).")
+    if _browser_is_notes_mode(browser):
+        return _start_for_browser(browser)
+    card_ids = _selected_browser_card_ids(browser)
+    return start_remove_corresponding_clozes_for_cards(browser, card_ids)
+
+
 def _start_for_selected_cards(browser) -> bool:
     if _browser_is_notes_mode(browser):
         tooltip(
@@ -708,6 +750,21 @@ def setup_browser_menus(browser) -> None:
         browser._remove_clozes_menu_actions = actions
     except Exception:
         pass
+
+    try:
+        from aqt.qt import QKeySequence, QShortcut
+
+        registered = []
+        for hotkey in dict.fromkeys([configured_hotkey(), configured_backup_hotkey()]):
+            if not hotkey:
+                continue
+            shortcut = QShortcut(QKeySequence(hotkey), browser)
+            shortcut.activated.connect(lambda _checked=False, b=browser: _on_browser_hotkey(b))
+            registered.append(shortcut)
+            logger.log(f'Registered card-browser hotkey: {hotkey}')
+        browser._remove_clozes_browser_shortcuts = registered
+    except Exception as error:
+        logger.log(f'Failed to register card-browser hotkeys: {error}')
 
 
 def on_browser_context_menu(browser, menu) -> None:
